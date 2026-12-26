@@ -1,0 +1,75 @@
+[package]
+name = "boarnote"
+version = "1.1.0"
+edition = "2021"
+description = "Boar Note, a cross-platform Markdown notes app with tags, themes, encryption and Google Drive API sync"
+
+[[bin]]
+name = "boar"
+path = "src/main.rs"
+
+[dependencies]
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile = "3"
+eframe = { version = "0.34.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "web_screen_reader", "x11"] }
+egui = { version = "0.34.3", default-features = false, features = ["serde"] }
+egui_extras = { version = "0.34", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+pdf-extract = "0.12"
+rfd = "0.15"
+aes-gcm = "0.10"
+arboard = "3"
+argon2 = "0.5"
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+htmd = "0.5.5"
+quick-xml = { version = "0.42", features = ["serialize"] }
+url = "2"
+rand = "0.8"
+winit = "0.30"
+ureq = { version = "3.5", features = ["json"] }
+unicode-segmentation = "1"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+latex-rust = "2.0.1"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
+
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["system-fonts"] }
+blitz-html = "=0.3.0-beta.6"
+blitz-paint = "=0.3.0-beta.6"
+blitz-traits = "=0.3.0-beta.6"
+anyrender = "0.15"
+anyrender_vello_cpu = "0.19"
+stylo_traits = "0.24"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString"] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSImage",
+    "NSFont",
+    "NSBitmapImageRep",
+    "NSGraphicsContext",
+    "NSGraphics",
+    "NSStringDrawing",
+] }
+security-framework = "3.7"
+
+[profile.release]
+opt-level = 2
+
+# macOS Character Viewer input fix, pending the next winit 0.30 release.
+# https://github.com/rust-windowing/winit/pull/4749
+[patch.crates-io]
+winit = { git = "https://github.com/rust-windowing/winit", rev = "73c6976c3070f8c562ad644dbf123967f6df8da6" }

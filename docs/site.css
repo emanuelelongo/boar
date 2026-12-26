@@ -1,0 +1,57 @@
+:root {
+  color-scheme: light dark;
+  --paper: #f7f5ef;
+  --ink: #26271f;
+  --muted: #56584c;
+  --rule: #d3d2c8;
+  --accent: #354d37;
+  --on-accent: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #191c18;
+    --ink: #f3efe3;
+    --muted: #c3c6b7;
+    --rule: #464c40;
+    --accent: #bbd4b5;
+    --on-accent: #1c2a1c;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.6 system-ui, sans-serif;
+}
+.wrap { width: min(100% - 2.5rem, 68rem); margin-inline: auto; }
+a { color: var(--accent); text-underline-offset: .2em; }
+a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+.site-header, .site-header nav, .site-footer, .actions, .brand {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.site-header { min-height: 4.5rem; justify-content: space-between; border-bottom: 1px solid var(--rule); }
+.brand { color: var(--ink); font-weight: 700; text-decoration: none; gap: .55rem; }
+.intro { padding-block: clamp(2.6rem, 7vw, 5rem) 2.4rem; max-width: 46rem; }
+h1, h2 { font-family: Georgia, serif; font-weight: 500; line-height: 1.12; margin: 0; }
+h1 { font-size: clamp(2.8rem, 8vw, 5.3rem); letter-spacing: -.055em; }
+h2 { font-size: clamp(1.5rem, 3vw, 2rem); }
+.intro p { font-size: clamp(1.1rem, 2.3vw, 1.32rem); max-width: 38rem; margin-block: 1.15rem 1.6rem; }
+p, figcaption { color: var(--muted); }
+.button { display: inline-block; padding: .6rem 1rem; border-radius: .45rem; color: var(--on-accent); background: var(--accent); font-weight: 650; text-decoration: none; }
+figure { margin: 0; }
+figure img { display: block; width: 100%; height: auto; border: 1px solid var(--rule); border-radius: .65rem; }
+figcaption { margin-top: .5rem; font-size: .9rem; }
+.details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13rem, 18rem); align-items: center; gap: clamp(1.6rem, 6vw, 6rem); padding-block: 3.5rem; }
+.details p { max-width: 38rem; margin-block: .6rem 1.65rem; }
+.mobile { width: min(100%, 18rem); }
+.site-footer { padding-block: 1.2rem; border-top: 1px solid var(--rule); }
+.policy { max-width: 44rem; padding-block: 3.5rem; }
+.policy h2 { margin-top: 1.5rem; }
+@media (max-width: 42rem) {
+  .details { grid-template-columns: 1fr; }
+  .mobile { justify-self: center; }
+}

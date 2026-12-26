@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Boar Note
+Comment=Take and organize Markdown notes
+Exec=/bin/sh -c "exec \\"\\$HOME/.local/bin/boar\\" \\"\\$@\\"" boar %u
+Icon=Boar
+Terminal=false
+Categories=Office;
+StartupWMClass=Boar
+MimeType=x-scheme-handler/boar;

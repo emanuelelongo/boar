@@ -1,0 +1,29 @@
+/target/
+/build/macos/
+/shots/
+.DS_Store
+
+# Local libraries, backups, and Google Drive credentials
+/.boar/
+library.json
+library.json.tmp
+*.boarbackup
+*.denbackup
+google_token.json
+client_secret.json
+client_secret_*.json
+
+# Local cloud configuration
+sync.json
+dropbox_token.json
+google-oauth-desktop.json
+.env
+.env.local
+.oauth-*.tmp
+s3_keys.json
+
+# iOS build products and developer-local Xcode state
+/ios/build/
+**/xcuserdata/
+*.xcuserstate
+/ios/Renderer/target/

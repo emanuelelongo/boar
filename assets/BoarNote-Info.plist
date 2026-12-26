@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>Boar Note</string>
+    <key>CFBundleName</key>
+    <string>Boar Note</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.Boar.Boar</string>
+    <key>CFBundleExecutable</key>
+    <string>boar</string>
+    <key>CFBundleIconFile</key>
+    <string>Boar.icns</string>
+    <key>CFBundleIconName</key>
+    <string>Boar</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>app.boarnote.note-link</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>boar</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

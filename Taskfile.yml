@@ -1,0 +1,233 @@
+version: '3'
+
+dotenv: ['.env.local', '.env']
+
+vars:
+  SIMULATOR: iPhone 17 Pro
+  SHOT: ios/build/simulator.png
+  IOS_SIGNED_DERIVED_DATA: ios/build/SignedDerivedData
+  IOS_SIGNED_APP: '{{.IOS_SIGNED_DERIVED_DATA}}/Build/Products/Debug-iphoneos/BoarNote.app'
+  IOS_TEAM: '{{.BOARNOTE_IOS_TEAM | default ""}}'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  clean:
+    desc: Remove local build artifacts (run when no builds are active)
+    dir: '{{.ROOT_DIR}}'
+    preconditions:
+      - sh: test ! -L ios && test ! -L ios/Renderer && test ! -L ios/build
+        msg: Use local iOS build directories before running cleanup.
+    cmds:
+      - >-
+        rm -rf target ios/Renderer/target
+        ios/build/DerivedData ios/build/DeviceDerivedData ios/build/SignedDerivedData
+        ios/build/model-tests ios/build/generate-icon
+
+  desktop:build:
+    desc: Build the desktop app
+    cmds:
+      - cargo build --locked
+
+  desktop:run:
+    desc: Run the desktop app (pass app arguments after --)
+    cmds:
+      - cargo run --locked -- {{.CLI_ARGS}}
+
+  desktop:release:build:
+    desc: Build the desktop release binary
+    cmds:
+      - cargo build --locked --release
+
+  install:linux:
+    desc: Build and install Boar Note for the current Linux user
+    platforms: [linux]
+    cmds:
+      - task: desktop:release:build
+      - |
+        set -eu
+        bin="$HOME/.local/bin/boar"
+        data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+        icons="$data_dir/icons/hicolor"
+        install -Dm755 "${CARGO_TARGET_DIR:-target}/release/boar" "$bin"
+        for size in 32 64 512; do
+          install -Dm644 "assets/Boar.iconset/icon_${size}x${size}.png" "$icons/${size}x${size}/apps/Boar.png"
+        done
+        install -Dm644 assets/Boar.desktop "$data_dir/applications/Boar.desktop"
+        if command -v update-desktop-database >/dev/null; then
+          update-desktop-database "$data_dir/applications"
+        fi
+        if command -v xdg-mime >/dev/null; then
+          xdg-mime default Boar.desktop x-scheme-handler/boar
+        fi
+        if command -v gtk-update-icon-cache >/dev/null; then
+          gtk-update-icon-cache -f -t "$icons" || true
+        fi
+
+  register:windows:
+    desc: Register boar:// links for the desktop release binary and current Windows user
+    platforms: [windows]
+    cmds:
+      - task: desktop:release:build
+      - powershell -NoProfile -File assets/Register-BoarLinks.ps1
+
+  package:macos:
+    desc: Build and sign the macOS app bundle
+    platforms: [darwin]
+    preconditions:
+      - sh: 'test -n "$BOARNOTE_MAC_SIGN_IDENTITY" && test "$BOARNOTE_MAC_SIGN_IDENTITY" != "-"'
+        msg: Set BOARNOTE_MAC_SIGN_IDENTITY in .env to a macOS code-signing identity.
+    cmds:
+      - sh scripts/package-macos.sh
+
+  desktop:release:run:
+    desc: Run the desktop app in release mode (pass app arguments after --)
+    cmds:
+      - cargo run --locked --release -- {{.CLI_ARGS}}
+
+  desktop:check:
+    desc: Check that the desktop app compiles
+    cmds:
+      - cargo check --locked
+
+  desktop:test:
+    desc: Run the desktop tests
+    cmds:
+      - cargo test --locked
+
+  test:
+    desc: Run the desktop and iOS model tests
+    cmds:
+      - task: desktop:test
+      - task: ios:test
+
+  desktop:screenshot:
+    desc: Capture Boar Note with its sample notes
+    cmds:
+      - cargo run --locked -- --screenshot shots/boarnote.png {{.CLI_ARGS}}
+
+  ios:sim:build:
+    desc: Build Boar Note for the iOS simulator
+    cmds:
+      - >-
+        xcodebuild -project ios/BoarNote.xcodeproj -scheme BoarNote -configuration Debug
+        -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build/DerivedData
+        CODE_SIGNING_ALLOWED=NO build
+
+  ios:sim:run:
+    desc: Build, install and launch the app in the simulator
+    env:
+      IOS_SIMULATOR: '{{.SIMULATOR}}'
+    cmds:
+      - task: ios:sim:build
+      - ios/Scripts/run-simulator.sh {{.CLI_ARGS}}
+
+  ios:sim:clean:
+    desc: Uninstall Boar Note and its local data from SIMULATOR
+    platforms: [darwin]
+    env:
+      IOS_SIMULATOR: '{{.SIMULATOR}}'
+    cmds:
+      - xcrun simctl bootstatus "$IOS_SIMULATOR" -b
+      - xcrun simctl uninstall "$IOS_SIMULATOR" app.boarnote.ios
+
+  ios:sim:screenshot:
+    desc: Capture the current screen of the running simulator
+    env:
+      IOS_SIMULATOR: '{{.SIMULATOR}}'
+      BOARNOTE_SCREENSHOT: '{{.SHOT}}'
+    cmds:
+      - mkdir -p "$(dirname "$BOARNOTE_SCREENSHOT")"
+      - xcrun simctl io "$IOS_SIMULATOR" screenshot "$BOARNOTE_SCREENSHOT"
+
+  ios:xcode:
+    desc: Open the iOS project in Xcode
+    cmds:
+      - open ios/BoarNote.xcodeproj
+
+  ios:device:build:
+    desc: Build for a physical iPhone or iPad without signing
+    cmds:
+      - >-
+        xcodebuild -project ios/BoarNote.xcodeproj -scheme BoarNote -configuration Debug
+        -destination 'generic/platform=iOS' -derivedDataPath ios/build/DeviceDerivedData
+        CODE_SIGNING_ALLOWED=NO build
+
+  ios:device:signed-build:
+    desc: Build and sign for a paired iPhone or iPad (DEVICE is its name)
+    requires:
+      vars: [DEVICE]
+    env:
+      BOARNOTE_DEVICE: '{{.DEVICE}}'
+      BOARNOTE_SIGNED_DERIVED_DATA: '{{.IOS_SIGNED_DERIVED_DATA}}'
+      BOARNOTE_SIGNED_APP: '{{.IOS_SIGNED_APP}}'
+      BOARNOTE_TEAM: '{{.IOS_TEAM}}'
+    cmds:
+      - xcrun devicectl device info ddiServices --device "$BOARNOTE_DEVICE"
+      - |
+        set -eu
+        set --
+        if [ -n "$BOARNOTE_TEAM" ]; then
+          set -- "DEVELOPMENT_TEAM=$BOARNOTE_TEAM"
+        fi
+        xcodebuild -quiet -project ios/BoarNote.xcodeproj -scheme BoarNote -configuration Debug \
+          -destination "platform=iOS,name=$BOARNOTE_DEVICE" -derivedDataPath "$BOARNOTE_SIGNED_DERIVED_DATA" \
+          -allowProvisioningUpdates -allowProvisioningDeviceRegistration "$@" build
+      - codesign --verify --deep --strict "$BOARNOTE_SIGNED_APP"
+
+  ios:device:install:
+    desc: Build, sign and install on a paired iPhone or iPad (DEVICE is its name)
+    requires:
+      vars: [DEVICE]
+    env:
+      BOARNOTE_DEVICE: '{{.DEVICE}}'
+      BOARNOTE_SIGNED_APP: '{{.IOS_SIGNED_APP}}'
+    cmds:
+      - task: ios:device:signed-build
+      - xcrun devicectl device install app --device "$BOARNOTE_DEVICE" "$BOARNOTE_SIGNED_APP"
+
+  ios:device:run:
+    desc: Build, sign, install and launch on a paired iPhone or iPad
+    requires:
+      vars: [DEVICE]
+    env:
+      BOARNOTE_DEVICE: '{{.DEVICE}}'
+    cmds:
+      - task: ios:device:install
+      - xcrun devicectl device process launch --device "$BOARNOTE_DEVICE" app.boarnote.ios
+
+  ios:testflight:
+    desc: Export a signed iOS build (BUILD_NUMBER is required, pass -- --upload to upload)
+    requires:
+      vars: [BUILD_NUMBER]
+    env:
+      BOARNOTE_BUILD_NUMBER: '{{.BUILD_NUMBER}}'
+      BOARNOTE_IOS_TEAM: '{{.IOS_TEAM}}'
+    cmds:
+      - bash ios/Scripts/upload-testflight.sh "$BOARNOTE_BUILD_NUMBER" {{.CLI_ARGS}}
+
+  ios:test:
+    desc: Check iOS models, desktop backup compatibility and sync merges
+    cmds:
+      - mkdir -p ios/build
+      - swiftc ios/BoarNote/Models.swift ios/Tests/main.swift -o ios/build/model-tests
+      - ios/build/model-tests
+
+  ios:icon:
+    desc: Regenerate the iOS app icon from the desktop master
+    cmds:
+      - mkdir -p ios/build
+      - swiftc ios/Scripts/GenerateIcon.swift -o ios/build/generate-icon
+      - ios/build/generate-icon
+
+  ios:sim:test:
+    desc: Run the iOS UI tests on the simulator
+    env:
+      IOS_SIMULATOR: '{{.SIMULATOR}}'
+    cmds:
+      - >-
+        xcodebuild -project ios/BoarNote.xcodeproj -scheme BoarNote -configuration Debug
+        -destination "platform=iOS Simulator,name=$IOS_SIMULATOR"
+        -derivedDataPath ios/build/DerivedData CODE_SIGNING_ALLOWED=NO test

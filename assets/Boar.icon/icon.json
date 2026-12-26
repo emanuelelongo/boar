@@ -1,0 +1,19 @@
+{
+  "fill-specializations": [
+    { "value": { "solid": "srgb:1.0,1.0,1.0,1.0" } },
+    { "appearance": "dark", "value": { "solid": "srgb:1.0,1.0,1.0,1.0" } }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Boar.png",
+          "name": "Boar",
+          "position": { "scale": 1, "translation-in-points": [0, 0] }
+        }
+      ]
+    }
+  ],
+  "supported-platforms": { "squares": "shared" }
+}
