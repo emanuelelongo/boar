@@ -400,7 +400,7 @@ fn optical_text_center(galley: &Galley, index: usize, font_size: f32) -> f32 {
 fn is_title_line(trimmed: &str) -> bool {
     !trimmed.starts_with('#')
         && !trimmed.starts_with('>')
-        && list_marker_len(trimmed).is_none()
+        && markdown::list_marker_len(trimmed).is_none()
         && markdown::fence_marker(trimmed).is_none()
         && parse_image_line(trimmed).is_none()
         && !is_separator_line(trimmed)
@@ -438,31 +438,6 @@ fn image_line_range(text: &str, marker: usize, path: &str) -> Option<std::ops::R
     let (_, source) = parse_image_line(trimmed)?;
     (marker == start + line.len() - line.trim_start().len() && image_path_for(&source) == std::path::Path::new(path))
         .then_some(start..(end + 1).min(text.len()))
-}
-
-/// The width in characters of the marker that opens a bullet, task or
-/// numbered item, with the layout's kind name for it. The task width is
-/// the one the layout has always used: through `]`, plus the one space
-/// after it when the writer put one there.
-pub(crate) fn list_marker_len(trimmed: &str) -> Option<(usize, &'static str)> {
-    if markdown::parse_task(trimmed).is_some() {
-        let mut len = trimmed.find(']').map(|x| x + 1).unwrap_or(0);
-        if len < trimmed.len() && trimmed.as_bytes()[len] == b' ' {
-            len += 1;
-        }
-        return Some((len, "task"));
-    }
-    if trimmed.starts_with("- ")
-        || trimmed.starts_with("* ")
-        || trimmed.starts_with("+ ")
-    {
-        return Some((2, "bullet"));
-    }
-    if markdown::parse_numbered(trimmed).is_some() {
-        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
-        return Some((digits + 2, "number"));
-    }
-    None
 }
 
 fn body_line_height(settings: &Settings) -> f32 {
@@ -659,7 +634,7 @@ fn visible_markdown(src: &str) -> String {
         .map(|line| {
             let leading = &line[..line.len() - line.trim_start().len()];
             let trimmed = line.trim_start();
-            let skip = if let Some((len, _)) = list_marker_len(trimmed) {
+            let skip = if let Some((len, _)) = markdown::list_marker_len(trimmed) {
                 len
             } else if let Some(n) = fold::heading_level(trimmed) {
                 n + 1
@@ -843,6 +818,7 @@ fn layout_editor(
     let mut line_start_char = 0usize;
 
     let mut list_prefixes = vec![0; lines.len()];
+    let mut list_break = None;
     let mut table_end = 0;
     let mut table_visuals = None;
     let mut callout_end = 0;
@@ -856,6 +832,10 @@ fn layout_editor(
         let leading_str = &line[..leading];
         let leading_chars = leading_str.chars().count();
         let trimmed = &line[leading..];
+        let continuation = list_break.take().filter(|(indent, _)| {
+            markdown::list_break_continues(lines[line_idx - 1], line, *indent)
+        });
+        let prefix_sections = job.sections.len();
 
         // Only a bare caret reveals its own line. A selection keeps the
         // printed view everywhere it touches — the person's example is
@@ -866,7 +846,7 @@ fn layout_editor(
                 && sel_b >= line_start_char
                 && sel_a <= line_start_char + line_chars);
 
-        if !in_code && line_idx >= table_end && line_idx >= callout_end && line_idx >= graphic_end
+        if continuation.is_none() && !in_code && line_idx >= table_end && line_idx >= callout_end && line_idx >= graphic_end
             && line_idx >= math_source_end
         {
             if let Some((kind, end)) = graphic_block(&lines, line_idx) {
@@ -965,7 +945,7 @@ fn layout_editor(
             continue;
         }
 
-        if !in_code && line_idx >= table_end {
+        if continuation.is_none() && !in_code && line_idx >= table_end {
             table_visuals = None;
             if let Some((rows, alignment)) = markdown::table_rows(&lines, line_idx) {
                 table_end = line_idx + rows.len() + 1;
@@ -1024,8 +1004,13 @@ fn layout_editor(
                 false,
                 lh,
             );
-            if leading_str.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
-                && matches!(list_marker_len(trimmed), Some((_, "bullet")))
+            if let Some((indent, advance)) = continuation {
+                let spacer = wide_spacer_fmt(&fmt, advance / indent as f32, space_at_body, body, body * lh);
+                job.append(&leading_str[..indent], 0.0, spacer);
+                append_text(&mut job, &leading_str[indent..], fmt, find, search_bg);
+                list_prefixes[line_idx] = leading_chars;
+            } else if leading_str.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+                && matches!(markdown::list_marker_len(trimmed), Some((_, "bullet")))
             {
                 let spacer = wide_spacer_fmt(&fmt, body * 0.65, space_at_body, body, body * lh);
                 job.append(leading_str, 0.0, spacer);
@@ -1034,7 +1019,7 @@ fn layout_editor(
             }
         }
 
-        let fence_run = markdown::fence_marker(trimmed);
+        let fence_run = continuation.is_none().then(|| markdown::fence_marker(trimmed)).flatten();
         let closes = in_code && fence_run.is_some_and(|(ch, len)| {
             ch == fence.0 && len >= fence.1 && trimmed[len..].trim().is_empty()
         });
@@ -1112,7 +1097,7 @@ fn layout_editor(
         }
 
         // An image alone on its line becomes the picture itself.
-        if !markers_visible {
+        if continuation.is_none() && !markers_visible {
             if let Some((_alt, src)) = parse_image_line(trimmed) {
                 let path = image_path_for(&src);
                 if let Some(size) = image_display_size(&path, width) {
@@ -1172,7 +1157,7 @@ fn layout_editor(
             bold = true;
         }
 
-        for n in 1..=6 {
+        for n in (1..=6).filter(|_| continuation.is_none()) {
             if trimmed.starts_with(&format!("{} ", "#".repeat(n))) {
                 heading = n;
                 size = body * [1.65, 1.42, 1.25, 1.125, 1.0, 1.0][n - 1];
@@ -1184,10 +1169,10 @@ fn layout_editor(
             }
         }
 
-        if heading == 0 {
+        if heading == 0 && continuation.is_none() {
             // One scanner decides the list kinds, so the layout and the
             // key rules below can never disagree about a marker's width.
-            if let Some((marker_len, kind)) = list_marker_len(trimmed) {
+            if let Some((marker_len, kind)) = markdown::list_marker_len(trimmed) {
                 prefix_len = marker_len;
                 prefix_kind = kind;
                 list_prefixes[line_idx] = leading_chars + marker_len;
@@ -1353,6 +1338,24 @@ fn layout_editor(
                     }
                 }
             }
+        }
+
+        if line.ends_with("  ") {
+            list_break = continuation.or_else(|| {
+                if !matches!(prefix_kind, "bullet" | "number" | "task") {
+                    return None;
+                }
+                let mut sections = job.sections[prefix_sections..].to_vec();
+                let start = sections.first()?.byte_range.start;
+                for section in &mut sections {
+                    section.byte_range = section.byte_range.start - start..section.byte_range.end - start;
+                }
+                let prefix = egui::text::LayoutJob {
+                    text: job.text[start..].to_owned(), sections, ..Default::default()
+                };
+                let advance = ui.fonts_mut(|fonts| fonts.layout_job(prefix)).size().x;
+                Some((leading + prefix_len, advance))
+            });
         }
 
         let rest = if prefix_len > 0 && prefix_len <= trimmed.chars().count() {
@@ -2221,14 +2224,30 @@ pub fn show_editor(
         } else {
             ListEnter::Plain
         };
-        // The original's -[SFNoteEditorViewController
-        // sfNoteTextViewShouldInsertNewLine:] at 0x100041db0 lets a
-        // Shift+Return through as a plain newline (it tests bit 17,
-        // NSEventModifierFlagShift) and otherwise asks the core controller to
-        // matchRepeatableStyleOnNewLineInTextView:; only an unmodified Return
-        // is taken here.
-        if !matches!(list_enter, ListEnter::Plain)
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        let alt_enter = egui::Modifiers::ALT;
+        let soft_break = if !matches!(list_enter, ListEnter::Plain)
+            && ui.input(|input| input.modifiers.matches_exact(alt_enter) && input.key_pressed(egui::Key::Enter))
+        {
+            let caret = char_to_byte(bound, cursor_hint.0).unwrap_or(bound.len());
+            let start = bound[..caret].rfind('\n').map_or(0, |index| index + 1);
+            let end = bound[caret..].find('\n').map_or(bound.len(), |index| caret + index);
+            let (item_start, indent) = list_item_start(bound, start, end);
+            let item = bound[item_start..end].split('\n').next().unwrap();
+            (caret >= start + indent && markdown::list_marker_len(item.trim_start()).is_some())
+                .then_some((caret, indent))
+        } else {
+            None
+        };
+        if let Some((caret, indent)) = soft_break.filter(|_| {
+            ui.input_mut(|input| input.consume_key(alt_enter, egui::Key::Enter))
+        }) {
+            record_editor_undo(ui.ctx(), editor_id, bound.clone());
+            bound.insert_str(caret, &format!("  \n{}", " ".repeat(indent)));
+            store_caret(ui.ctx(), editor_id, cursor_hint.0 + 3 + indent);
+            changed = true;
+            enter_applied = true;
+        } else if !matches!(list_enter, ListEnter::Plain)
+            && ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
         {
             let mut new_caret = cursor_hint.0;
             match list_enter {
@@ -3815,6 +3834,34 @@ enum ListEnter {
     Plain,
 }
 
+fn list_item_start(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let line = &text[start..end];
+    let mut candidate = start;
+    let mut available_indent = line.len() - line.trim_start().len();
+    while candidate > 0 {
+        let previous_end = candidate - 1;
+        candidate = text[..previous_end].rfind('\n').map_or(0, |index| index + 1);
+        let previous = &text[candidate..previous_end];
+        if !previous.ends_with("  ") {
+            break;
+        }
+        let trimmed = previous.trim_start();
+        let leading = previous.len() - trimmed.len();
+        if let Some((marker, _)) = markdown::list_marker_len(trimmed) {
+            let indent = leading + marker;
+            if indent <= available_indent
+                && markdown::list_break_continues(previous, line, indent)
+            {
+                return (candidate, indent);
+            }
+        }
+        available_indent = available_indent.min(previous.len() - previous.trim_start().len());
+    }
+    let trimmed = line.trim_start();
+    let marker = markdown::list_marker_len(trimmed).map_or(0, |(len, _)| len);
+    (start, line.len() - trimmed.len() + marker)
+}
+
 fn list_enter_at(text: &str, caret: usize) -> ListEnter {
     let cb = char_to_byte(text, caret).unwrap_or(text.len());
     let ls = text[..cb].rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -3825,9 +3872,18 @@ fn list_enter_at(text: &str, caret: usize) -> ListEnter {
         .find('\n')
         .map(|i| cb + i)
         .unwrap_or(text.len());
-    let line = &text[ls..le];
+    let (item_start, _) = list_item_start(text, ls, le);
+    let line = if item_start == ls {
+        &text[ls..le]
+    } else {
+        text[item_start..ls].split('\n').next().unwrap()
+    };
     let indent_len = line.len() - line.trim_start().len();
     let trimmed = &line[indent_len..];
+    let has_continuation = item_start != ls || markdown::list_marker_len(trimmed).is_some_and(|(len, _)| {
+        text.get(le + 1..).and_then(|rest| rest.split('\n').next())
+            .is_some_and(|next| markdown::list_break_continues(line, next, indent_len + len))
+    });
     if trimmed.is_empty() {
         return ListEnter::Plain;
     }
@@ -3852,7 +3908,7 @@ fn list_enter_at(text: &str, caret: usize) -> ListEnter {
     if markdown::parse_task(trimmed).is_some() {
         // `- [x]` is five bytes, then an optional space.
         let bullet = trimmed.chars().next().unwrap_or('-');
-        if trimmed[5..].trim().is_empty() {
+        if !has_continuation && trimmed[5..].trim().is_empty() {
             end()
         } else {
             go(format!("{bullet} [ ] "))
@@ -3861,7 +3917,7 @@ fn list_enter_at(text: &str, caret: usize) -> ListEnter {
         || trimmed.starts_with("* ")
         || trimmed.starts_with("+ ")
     {
-        if trimmed[2..].trim().is_empty() {
+        if !has_continuation && trimmed[2..].trim().is_empty() {
             end()
         } else {
             go(trimmed[..2].to_string())
@@ -3872,10 +3928,10 @@ fn list_enter_at(text: &str, caret: usize) -> ListEnter {
             .take_while(|c| c.is_ascii_digit())
             .count();
         let sep = trimmed.chars().nth(digits).unwrap_or('.');
-        if trimmed[digits + 1..].trim().is_empty() {
+        if !has_continuation && trimmed[digits + 1..].trim().is_empty() {
             end()
         } else {
-            go(format!("{}{sep} ", n + 1))
+            go(format!("{}{sep} ", n.saturating_add(1)))
         }
     } else {
         ListEnter::Plain
@@ -3947,10 +4003,13 @@ fn list_marker_range_at(text: &str, caret: usize) -> Option<(usize, usize)> {
         .find('\n')
         .map(|i| cb + i)
         .unwrap_or(text.len());
+    if list_item_start(text, ls, le).0 != ls {
+        return None;
+    }
     let line = &text[ls..le];
     let indent = line.len() - line.trim_start().len();
     let trimmed = &line[indent..];
-    let (marker_chars, _) = list_marker_len(trimmed)?;
+    let (marker_chars, _) = markdown::list_marker_len(trimmed)?;
     let ms = text[..ls].chars().count() + line[..indent].chars().count();
     Some((ms, ms + marker_chars))
 }
@@ -6059,6 +6118,59 @@ mod tests {
             editor_frame(&ctx,&mut note,caret,vec![egui::Event::Text("Prosa fuori dal codice.".into())]);
             assert!(note.body.ends_with("\n\nProsa fuori dal codice."));
             assert!(matches!(markdown::blocks(&note.body).last().unwrap().kind, BlockKind::Paragraph(_)));
+        }
+    }
+
+    #[test]
+    fn alt_return_stays_in_the_list_item() {
+        for (marker, indent, next) in [("- ", "  ", "- "), ("  9. ", "     ", "  10. ")] {
+            let ctx = egui::Context::default();
+            crate::app::install_fonts(&ctx);
+            let mut note = Note::new();
+            note.body = format!("{marker}CaffèSeconda");
+            let caret = marker.chars().count() + "Caffè".chars().count();
+            editor_frame(&ctx, &mut note, (caret, caret), vec![]);
+            let id = egui::Id::new(("note-editor", "input-test"));
+            store_caret(&ctx, id, caret);
+            ctx.memory_mut(|m| m.request_focus(id));
+
+            let alt_return = egui::Event::Key {
+                key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            };
+            let result = editor_frame(&ctx, &mut note, (caret, caret), vec![alt_return.clone()]);
+            assert!(result.changed);
+            assert_eq!(note.body, format!("{marker}Caffè  \n{indent}Seconda"));
+            let second_line = caret + 3 + indent.len();
+            assert_eq!(result.cursor, Some((second_line, second_line)));
+            let blocks = markdown::blocks(&note.body);
+            assert_eq!(blocks.len(), 1);
+            assert!(matches!(&blocks[0].kind, BlockKind::Bullet { text, .. }
+                | BlockKind::Numbered { text, .. } if text == "Caffè\nSeconda"));
+            assert!(crate::export::md_to_html(&note.body).contains("Caffè<br/>Seconda"));
+            assert!(crate::export::md_to_xhtml(&note.body).contains("Caffè<br/>Seconda"));
+            assert!(crate::export::md_to_rtf(&note.body).contains("\\line Seconda"));
+
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let ui = egui::Ui::new(ctx.clone(), egui::Id::new("list-break"), egui::UiBuilder::new());
+                let galley = layout_editor(&ui, &note.body, &crate::theme::by_name("Graphite"),
+                    &Settings::default(), None, 600.0, (second_line, second_line), &mut Vec::new());
+                let first = &galley.rows[0];
+                let second = &galley.rows[1];
+                let first_x = first.pos.x + first.glyphs[marker.len()].pos.x;
+                let second_x = second.pos.x + second.glyphs[indent.len()].pos.x;
+                assert!((first_x - second_x).abs() <= 1.0, "{first_x} vs {second_x}");
+            });
+
+            let end = note.body.chars().count();
+            store_caret(&ctx, id, end);
+            ctx.memory_mut(|m| m.request_focus(id));
+            let result = editor_frame(&ctx, &mut note, (end, end), vec![alt_return]);
+            editor_frame(&ctx, &mut note, result.cursor.unwrap(), vec![egui::Event::Text("Terza".into())]);
+            let end = note.body.chars().count();
+            store_caret(&ctx, id, end);
+            editor_frame(&ctx, &mut note, (end, end), vec![key_event(egui::Key::Enter)]);
+            assert_eq!(note.body, format!("{marker}Caffè  \n{indent}Seconda  \n{indent}Terza\n{next}"));
         }
     }
 

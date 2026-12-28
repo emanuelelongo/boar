@@ -450,7 +450,7 @@ fn inline_html(text: &str) -> String {
             }
             continue;
         }
-        let mut s = escape_html(&t.text);
+        let mut s = escape_html(&t.text).replace('\n', "<br/>");
         if t.style.code {
             s = format!("<code>{s}</code>");
         }
@@ -939,7 +939,8 @@ fn docx_runs(text: &str, links: &mut DocxLinks, quote_italics: bool) -> String {
     let tokens = markdown::parse_inline(text, false);
     let mut out = String::new();
     for t in tokens {
-        let escaped = xml_escape(&t.text);
+        let escaped = xml_escape(&t.text)
+            .replace('\n', "</w:t><w:br/><w:t xml:space=\"preserve\">");
         let s = &t.style;
         if s.link {
             let href = t.url.clone().unwrap_or_else(|| t.text.clone());
@@ -1251,7 +1252,7 @@ fn inline_xhtml(text: &str) -> String {
             }
             continue;
         }
-        let mut s = escape_html(&t.text);
+        let mut s = escape_html(&t.text).replace('\n', "<br/>");
         if t.style.code {
             s = format!("<code>{s}</code>");
         }

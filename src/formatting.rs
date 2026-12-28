@@ -68,7 +68,7 @@ pub fn edit(
         let indent = line.len() - trimmed.len();
         let prefix = crate::fold::heading_level(line)
             .map(|level| level + 1)
-            .or_else(|| crate::editor::list_marker_len(trimmed).map(|(len, _)| len))
+            .or_else(|| crate::markdown::list_marker_len(trimmed).map(|(len, _)| len))
             .or_else(|| {
                 trimmed
                     .strip_prefix('>')
@@ -163,7 +163,7 @@ pub fn edit(
                 replacement.push('\n');
             }
             let heading = crate::fold::heading_level(line).map_or(0, |level| level + 1);
-            let list = crate::editor::list_marker_len(trimmed).map_or(0, |(len, _)| len);
+            let list = crate::markdown::list_marker_len(trimmed).map_or(0, |(len, _)| len);
             let (prefix, remove) = match kind {
                 Heading(level) => (
                     if level == 0 {

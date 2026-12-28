@@ -123,6 +123,8 @@ The page displays formatted Markdown and reveals the source of the active line a
 
 Fenced code has a continuous rounded background and syntax highlighting in both the live editor and reading view. Indentation and blank lines remain intact; unknown languages fall back to plain text. The editor fills the window height, with integrated controls and a compact sticky title when the document title scrolls away (click it to return to the top). On macOS, the native window controls sit directly on the sidebar, without an extra title or status bar. Document font size is independent of interface text size; the defaults are 13 pt and 1.7 line spacing. Existing preferences are preserved.
 
+In a bulleted or numbered list, **Alt+Enter** (**⌥+Return** on macOS) starts a new line in the same item. **Enter** starts the next item.
+
 To leave a code block at the end of a note, click the blank paper below it, use **Cmd/Ctrl+Enter**, or press **↓** at the end of its last line. An unfinished fence is closed only when you explicitly leave it. Ordinary Enter keeps writing code; a second Enter on the empty final line exits (Shift+Enter keeps a blank code line). The heading selector lives in the left gutter, with a compact menu for levels, folds and copying a Markdown fragment link. HTML exports include the corresponding heading anchors.
 
 The default macOS document face uses the system-installed Avenir Next in Regular and Demi Bold. The native document face is loaded from the system. The desktop packages include notices for the bundled fallback fonts. Icon paths use a consistent stroke and larger optical silhouettes; sidebar text, excerpts and dates are sized independently from the document.

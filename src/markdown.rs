@@ -775,6 +775,46 @@ pub fn code_line_mask(text: &str) -> Vec<bool> {
     }).collect()
 }
 
+/// The width in characters of the marker that opens a bullet, task or
+/// numbered item, with the layout's kind name for it. The task width is
+/// the one the layout has always used: through `]`, plus the one space
+/// after it when the writer put one there.
+pub(crate) fn list_marker_len(trimmed: &str) -> Option<(usize, &'static str)> {
+    if parse_task(trimmed).is_some() {
+        let mut len = trimmed.find(']').map(|x| x + 1).unwrap_or(0);
+        if len < trimmed.len() && trimmed.as_bytes()[len] == b' ' {
+            len += 1;
+        }
+        return Some((len, "task"));
+    }
+    if trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+    {
+        return Some((2, "bullet"));
+    }
+    if parse_numbered(trimmed).is_some() {
+        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+        return Some((digits + 2, "number"));
+    }
+    None
+}
+
+pub(crate) fn list_break_continues(previous: &str, next: &str, indent: usize) -> bool {
+    previous.ends_with("  ") && next.as_bytes().get(..indent)
+        .is_some_and(|prefix| prefix.iter().all(|byte| matches!(byte, b' ' | b'\t')))
+}
+
+fn list_item_text(lines: &[&str], start: usize, indent: usize, mut text: String) -> (String, usize) {
+    let mut end = start + 1;
+    while end < lines.len() && list_break_continues(lines[end - 1], lines[end], indent) {
+        text.push('\n');
+        text.push_str(lines[end][indent..].trim());
+        end += 1;
+    }
+    (text, end)
+}
+
 pub fn blocks(text: &str) -> Vec<Block> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
@@ -885,38 +925,16 @@ pub fn blocks(text: &str) -> Vec<Block> {
             continue;
         }
 
-        if let Some((done, rest)) = parse_task(trimmed) {
-            out.push(Block {
-                line: i,
-                kind: BlockKind::Todo {
-                    level,
-                    done,
-                    text: rest,
-                },
-            });
-            i += 1;
-            continue;
-        }
-
-        if let Some(rest) = parse_bullet(trimmed) {
-            out.push(Block {
-                line: i,
-                kind: BlockKind::Bullet { level, text: rest },
-            });
-            i += 1;
-            continue;
-        }
-
-        if let Some((number, rest)) = parse_numbered(trimmed) {
-            out.push(Block {
-                line: i,
-                kind: BlockKind::Numbered {
-                    level,
-                    number,
-                    text: rest,
-                },
-            });
-            i += 1;
+        let item = raw.trim_start();
+        if let Some((marker, kind)) = list_marker_len(item) {
+            let (body, end) = list_item_text(&lines, i, indent + marker, item[marker..].trim().into());
+            let kind = match kind {
+                "task" => BlockKind::Todo { level, done: parse_task(item).unwrap().0, text: body },
+                "number" => BlockKind::Numbered { level, number: parse_numbered(item).unwrap().0, text: body },
+                _ => BlockKind::Bullet { level, text: body },
+            };
+            out.push(Block { line: i, kind });
+            i = end;
             continue;
         }
 
@@ -957,17 +975,6 @@ pub fn parse_task(s: &str) -> Option<(bool, String)> {
     }
     let rest = t[5..].trim_start().to_string();
     Some((done, rest))
-}
-
-fn parse_bullet(s: &str) -> Option<String> {
-    let t = s.trim_start();
-    let mut chars = t.chars();
-    let first = chars.next()?;
-    if matches!(first, '-' | '*' | '+') && chars.next() == Some(' ') {
-        Some(t[1..].trim_start().to_string())
-    } else {
-        None
-    }
 }
 
 pub fn parse_numbered(s: &str) -> Option<(usize, String)> {
