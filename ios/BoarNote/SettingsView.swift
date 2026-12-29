@@ -1,9 +1,12 @@
 import SwiftUI
+import CloudKit
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
     enum Page: String, Identifiable {
         case general = "Settings"
+        case about = "About"
+        case sidebar = "Sidebar"
         case workspaces = "Workspaces"
         case sync = "Workspace Sync"
         case openCloud = "Open from Cloud"
@@ -18,6 +21,7 @@ struct SettingsView: View {
     let restoreWelcome: () -> Void
     @Environment(\.notePalette) private var palette
     @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("sidebarFilters") private var sidebarFilters = SidebarFilter.defaults
     @AppStorage("customPalettes") private var customPalettes = Data()
     @State private var draft: NotePalette?
     private var custom: [NotePalette] { NotePalette.custom(from: customPalettes) }
@@ -32,6 +36,8 @@ struct SettingsView: View {
     @State private var confirmWelcome = false
     @State private var removeWorkspace = false
     @State private var workspaceName = ""
+    @State private var invitation = ""
+    @State private var workspaceShare: ICloudSharingSheet?
     @State private var discovery: CloudWorkspaceCatalog?
     @State private var discovering = false
     @State private var workspaceError = ""
@@ -45,6 +51,8 @@ struct SettingsView: View {
                     Section {
                         Button { nextPage = .workspaces } label: { Label("Workspaces", systemImage: "square.stack") }
                         Button { nextPage = .sync } label: { Label("Workspace Sync", systemImage: "icloud") }
+                        Button { nextPage = .sidebar } label: { Label("Sidebar", systemImage: "sidebar.left") }
+                        Button { nextPage = .about } label: { Label("About", systemImage: "info.circle") }
                     }
                     Section("Appearance") {
                         Picker("Theme", selection: $appearance) {
@@ -118,6 +126,7 @@ struct SettingsView: View {
                             workspaceError = ""
                             discovery = nil
                             cloudProvider = .dropbox
+                            invitation = ""
                             dropboxFolder = nil
                             s3 = S3Settings()
                             s3Keys = S3Keys()
@@ -161,13 +170,18 @@ struct SettingsView: View {
                             Button("Change cloud connection…") { self.discovery = nil }
                         } else {
                             providerFields
+                            if cloudProvider == .iCloud {
+                                TextField("Invitation link (optional)", text: $invitation)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            }
                             Button("Find workspaces", systemImage: "magnifyingglass") {
                                 discovering = true
                                 workspaceError = ""
                                 Task {
                                     defer { discovering = false }
                                     do {
-                                        discovery = try await store.drive.discover(cloudProvider, s3: s3, keys: s3Keys, dropboxFolder: dropboxFolder)
+                                        discovery = try await store.drive.discover(cloudProvider, s3: s3, keys: s3Keys, dropboxFolder: dropboxFolder, invitation: invitation)
+                                        invitation = ""
                                         s3Keys = S3Keys()
                                     } catch { workspaceError = error.localizedDescription }
                                 }
@@ -198,6 +212,16 @@ struct SettingsView: View {
                         if store.drive.connected {
                             Toggle("Automatic sync", isOn: $store.automaticSync)
                             Button("Sync now", systemImage: "arrow.triangle.2.circlepath") { Task { await store.syncNow() } }.disabled(store.drive.busy)
+                            if store.drive.canManageICloudShare {
+                                Button("Share workspace…", systemImage: "person.badge.plus") {
+                                    Task {
+                                        do {
+                                            let share = try await store.drive.share(store.workspace)
+                                            workspaceShare = ICloudSharingSheet(share: share) { store.errorMessage = $0 }
+                                        } catch { store.drive.message = error.localizedDescription; store.drive.hasSyncError = true }
+                                    }
+                                }.disabled(store.drive.busy || store.drive.lastSync == nil)
+                            }
                             if let last = store.drive.lastSync { LabeledContent("Last sync", value: last.formatted(date: .abbreviated, time: .shortened)).font(.callout) }
                             if store.drive.hasSyncError { Text(store.drive.message).font(.callout).foregroundStyle(.secondary) }
                             Button("Disconnect", role: .destructive) { disconnect = true }.disabled(store.drive.busy)
@@ -215,16 +239,53 @@ struct SettingsView: View {
                             }.disabled(store.drive.busy)
                         }
                     } header: { Text("Synchronization") } footer: {
-                        Text("Use the same cloud folder on each device. With Full Dropbox, people can use their own accounts to open a shared folder.")
+                        Text("Use the same cloud location on each device. With iCloud, you can invite people to collaborate on a workspace.")
                     }
                 }
-                if page == .general {
+                if page == .sidebar {
+                    Section {
+                        ForEach(SidebarFilter.allCases, id: \.self) { filter in
+                            Toggle(filter.collection.title, isOn: Binding(get: {
+                                sidebarFilters.split(separator: ",").contains(Substring(filter.rawValue))
+                            }, set: { visible in
+                                var shown = Set(sidebarFilters.split(separator: ",").map(String.init))
+                                if visible { shown.insert(filter.rawValue) }
+                                else { shown.remove(filter.rawValue) }
+                                sidebarFilters = SidebarFilter.allCases.map(\.rawValue).filter(shown.contains).joined(separator: ",")
+                            }))
+                            .accessibilityIdentifier("sidebar-filter-" + filter.rawValue)
+                        }
+                    } header: {
+                        Text("Filters")
+                    } footer: {
+                        Text("Choose which filters appear above the tags in each workspace.")
+                    }
+                }
+                if page == .about {
                     Section {
                         HStack(spacing: 16) {
-                            Image("BoarMark").resizable().scaledToFit().frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 13))
-                            VStack(alignment: .leading, spacing: 4) { Text("Boar Note").font(.title3.bold()); Text("A quiet place to write.").foregroundStyle(.secondary) }
+                            Image("BoarMark").resizable().scaledToFit().frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 13))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Boar Note").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                                Text("A local-first Markdown notebook.").foregroundStyle(.secondary)
+                            }
                         }.padding(.vertical, 8)
-                        LabeledContent("Version", value: "1.0 · iOS")
+                        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                            LabeledContent("Version", value: version)
+                        }
+                        if let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+                            LabeledContent("Build", value: build)
+                        }
+                        Link("Emanuele Longo", destination: URL(string: "http://apps.0x7f.it/")!)
+                    }
+                    Section("Links") {
+                        Link("Boar Note website", destination: URL(string: "https://boar.0x7f.it/")!)
+                        Link("Source code on GitHub", destination: URL(string: "https://github.com/emanuelelongo/boar")!)
+                        Link("Support", destination: URL(string: "https://github.com/emanuelelongo/boar/issues")!)
+                        Link("Privacy policy", destination: URL(string: "https://boar.0x7f.it/privacy.html")!)
+                        Link("License", destination: URL(string: "https://github.com/emanuelelongo/boar/blob/main/LICENSE")!)
                     }
                 }
             }
@@ -245,6 +306,16 @@ struct SettingsView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+            .task {
+                if initialPage == .openCloud {
+                    cloudProvider = .iCloud
+                    discovering = true
+                    defer { discovering = false }
+                    do { discovery = try await store.drive.discover(.iCloud, s3: s3, keys: s3Keys) }
+                    catch { workspaceError = error.localizedDescription }
+                }
+            }
+            .sheet(item: $workspaceShare) { $0 }
             .sheet(item: $draft) { theme in
                 PaletteEditor(theme: theme) { updated in
                     var themes = custom
@@ -275,7 +346,7 @@ struct SettingsView: View {
     @ViewBuilder private var providerFields: some View {
         Picker("Provider", selection: $cloudProvider) {
             ForEach(CloudProvider.allCases) { Text($0.rawValue).tag($0) }
-        }.disabled(store.drive.busy)
+        }.accessibilityIdentifier("cloud-provider").disabled(store.drive.busy)
         if cloudProvider == .s3 {
             Group {
                 TextField("Endpoint", text: $s3.endpoint)
@@ -287,7 +358,7 @@ struct SettingsView: View {
             }
             .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(store.drive.busy)
             Toggle("Path-style addressing", isOn: $s3.path_style).disabled(store.drive.busy)
-        } else {
+        } else if cloudProvider == .dropbox {
             Picker("Dropbox access", selection: Binding(
                 get: { dropboxFolder != nil },
                 set: { full in dropboxFolder = full ? (dropboxFolder ?? "") : nil }
@@ -354,5 +425,35 @@ private struct PaletteEditor: View {
         }
         .preferredColorScheme(theme.dark ? .dark : .light)
         .tint(theme.accent)
+    }
+}
+
+
+private struct ICloudSharingSheet: UIViewControllerRepresentable, Identifiable {
+    let share: CKShare
+    let reportError: (String) -> Void
+    var id: CKRecord.ID { share.recordID }
+
+    func makeCoordinator() -> Coordinator { Coordinator(reportError: reportError) }
+
+    func makeUIViewController(context: Context) -> UICloudSharingController {
+        let controller = UICloudSharingController(share: share, container: CKContainer(identifier: BoarCloudContainerID))
+        controller.availablePermissions = [.allowPrivate, .allowReadWrite]
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UICloudSharingController, context: Context) {}
+
+    final class Coordinator: NSObject, UICloudSharingControllerDelegate {
+        let reportError: (String) -> Void
+
+        init(reportError: @escaping (String) -> Void) { self.reportError = reportError }
+
+        func itemTitle(for csc: UICloudSharingController) -> String? { csc.share?[CKShare.SystemFieldKey.title] as? String }
+
+        func cloudSharingController(_ csc: UICloudSharingController, failedToSaveShareWithError error: any Error) {
+            reportError(error.localizedDescription)
+        }
     }
 }

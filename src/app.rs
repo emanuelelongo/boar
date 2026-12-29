@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::{Datelike, NaiveDate};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect,
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
@@ -14,7 +15,7 @@ use crate::editor;
 use crate::export::{self, ExportFormat};
 use crate::icons::{self, Icon};
 use crate::markdown::{self, BlockKind};
-use crate::model::{self, Note, Store, SyncProvider, TagInfo};
+use crate::model::{self, Note, SidebarFilter, Store, SyncProvider, TagInfo};
 use crate::sync;
 use crate::theme::{self, Palette};
 
@@ -26,6 +27,9 @@ pub enum Collection {
     Untagged,
     Todo,
     Today,
+    ThisWeek,
+    ThisMonth,
+    ThisYear,
     Locked,
     Pinned,
     Archive,
@@ -34,6 +38,27 @@ pub enum Collection {
 }
 
 impl Collection {
+    const SIDEBAR_FILTERS: [(SidebarFilter, Self); 8] = [
+        (SidebarFilter::Today, Self::Today),
+        (SidebarFilter::ThisWeek, Self::ThisWeek),
+        (SidebarFilter::ThisMonth, Self::ThisMonth),
+        (SidebarFilter::ThisYear, Self::ThisYear),
+        (SidebarFilter::Untagged, Self::Untagged),
+        (SidebarFilter::Todo, Self::Todo),
+        (SidebarFilter::Locked, Self::Locked),
+        (SidebarFilter::Pinned, Self::Pinned),
+    ];
+
+    fn includes_date(&self, date: NaiveDate, today: NaiveDate) -> bool {
+        match self {
+            Self::Today => date == today,
+            Self::ThisWeek => date.iso_week() == today.iso_week(),
+            Self::ThisMonth => (date.year(), date.month()) == (today.year(), today.month()),
+            Self::ThisYear => date.year() == today.year(),
+            _ => false,
+        }
+    }
+
     fn for_note(note: &Note) -> Self {
         if note.trashed {
             Self::Trash
@@ -50,6 +75,9 @@ impl Collection {
             Self::Untagged => "Untagged".into(),
             Self::Todo => "Todo".into(),
             Self::Today => "Today".into(),
+            Self::ThisWeek => "This Week".into(),
+            Self::ThisMonth => "This Month".into(),
+            Self::ThisYear => "This Year".into(),
             Self::Locked => "Locked".into(),
             Self::Pinned => "Pinned".into(),
             Self::Archive => "Archive".into(),
@@ -63,7 +91,7 @@ impl Collection {
             Self::All => Icon::AllNotes,
             Self::Untagged => Icon::Untagged,
             Self::Todo => Icon::Todo,
-            Self::Today => Icon::Today,
+            Self::Today | Self::ThisWeek | Self::ThisMonth | Self::ThisYear => Icon::Today,
             Self::Locked => Icon::Lock,
             Self::Pinned => Icon::Pin,
             Self::Archive => Icon::Archive,
@@ -76,6 +104,7 @@ impl Collection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrefTab {
     Editor,
+    Sidebar,
     Themes,
     Workspaces,
     WorkspaceDetails,
@@ -249,6 +278,8 @@ struct ThemeEditor {
 enum CloudOpenEvent {
     Catalog(Box<sync::CloudCatalog>),
     Linked(model::Workspace, model::SyncSettings),
+    #[cfg(target_os = "macos")]
+    Sharing(Result<(), String>),
 }
 
 struct CloudJob<T> {
@@ -277,6 +308,7 @@ struct CloudOpen {
     catalog: Option<Box<sync::CloudCatalog>>,
     job: Option<CloudJob<CloudOpenEvent>>,
     error: String,
+    invitation: String,
 }
 
 type AttachmentCleanup = Arc<Mutex<Vec<crate::attachments::Cleanup>>>;
@@ -393,7 +425,7 @@ pub struct BoarNoteApp {
     pub search_focus: bool,
     pub search_open: bool,
     pub show_sidebar: bool,
-    notes_expanded: bool,
+    workspace_expanded: bool,
     pub show_notes: bool,
     pub show_info: bool,
     show_formatting: bool,
@@ -525,7 +557,7 @@ impl BoarNoteApp {
             search_focus: false,
             search_open: false,
             show_sidebar: true,
-            notes_expanded: true,
+            workspace_expanded: true,
             show_notes: true,
             show_info: false,
             show_formatting: false,
@@ -594,7 +626,7 @@ impl BoarNoteApp {
                 app.selected = Some(note.id.clone());
                 app.store.notes.insert(0, note);
                 app.store.settings.follow_system = false;
-                app.store.settings.theme_light = "Graphite".into();
+                app.store.settings.theme_light = "Moss".into();
             }
             Some("type" | "type-dark" | "type-menu" | "code-end" | "code-open") if seeded => {
                 let mut note = Note::from_seed("visual-type",
@@ -607,8 +639,8 @@ impl BoarNoteApp {
                 app.store.settings.follow_system = false;
                 app.store.settings.font_size = 15.0; // compare with the existing preference, not just the new default
                 app.store.settings.theme_light = if start_view.as_deref() == Some("type") {
-                    "Graphite".into()
-                } else { "Graphite Dark".into() };
+                    "Moss".into()
+                } else { "Moss Dark".into() };
                 cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1100.0, 900.0)));
                 if start_view.as_deref() == Some("type-menu") {
                     cc.egui_ctx.memory_mut(|m| m.open_popup(egui::Id::new(("boar-hmenu", "visual-type", 0usize))));
@@ -641,7 +673,7 @@ impl BoarNoteApp {
                 app.prefs_open = true;
                 app.prefs_tab = PrefTab::CreateWorkspace;
                 if start_view.as_deref() == Some("workspace-create-light") {
-                    app.store.settings.select_theme("Graphite");
+                    app.store.settings.select_theme("Moss");
                 }
             }
             Some("sync" | "sync-s3") => {
@@ -681,8 +713,8 @@ impl BoarNoteApp {
                 app.selected = app.store.notes.iter()
                     .find(|n| n.title() == "Markdown cookbook").map(|n| n.id.clone());
                 match start_view.as_deref() {
-                    Some("code" | "formatting") => app.store.settings.select_theme("Graphite"),
-                    Some("code-dark" | "formatting-dark") => app.store.settings.select_theme("Graphite Dark"),
+                    Some("code" | "formatting") => app.store.settings.select_theme("Moss"),
+                    Some("code-dark" | "formatting-dark") => app.store.settings.select_theme("Moss Dark"),
                     _ => {}
                 }
                 app.show_formatting = matches!(start_view.as_deref(), Some("formatting" | "formatting-dark"));
@@ -692,13 +724,13 @@ impl BoarNoteApp {
                 }
             }
             Some(view @ ("menu-bar-light" | "menu-bar-dark")) if seeded => {
-                let theme = if view == "menu-bar-dark" { "Graphite Dark" } else { "Graphite" };
+                let theme = if view == "menu-bar-dark" { "Moss Dark" } else { "Moss" };
                 app.store.settings.select_theme(theme);
                 cc.egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("app-menu-preview"), true));
             }
             Some("dark") => {
                 app.store.settings.follow_system = false;
-                app.store.settings.theme_light = "Graphite Dark".to_string();
+                app.store.settings.theme_light = "Moss Dark".to_string();
             }
             Some("quick") => app.quick_open = true,
             Some("info") => app.show_info = true,
@@ -938,29 +970,16 @@ impl BoarNoteApp {
         notes.into_iter().map(|n| n.id.clone()).collect()
     }
 
-    /// The original's today-style fetch matches a note when it was CREATED
-    /// after a boundary OR MODIFIED after one — the predicate
-    /// `(creationDate >= %@ OR modificationDate >= %@) AND creationDate != nil`
-    /// (cstring `0x100449cc0`, built into an NSFetchRequest for entity
-    /// "Note" and executed with `NSManagedObjectContext.fetch` in
-    /// `sub_1000c14d8` of the original's main program, its boundaries
-    /// computed as `Calendar.startOfDay(now)` and `Calendar.date(byAdding:
-    /// .month, value: -12)`). A note created today belongs in Today even if
-    /// it has not been touched since; Boar Note's notes always carry a creation
-    /// date, so the `creationDate != nil` half holds by construction.
-    fn note_is_today(note: &Note) -> bool {
-        let today = chrono::Local::now().date_naive();
-        note.created.with_timezone(&chrono::Local).date_naive() == today
-            || note.modified.with_timezone(&chrono::Local).date_naive() == today
-    }
-
     fn note_in_collection(&self, note: &Note) -> bool {
         match &self.collection {
             Collection::All => !note.trashed && !note.archived,
             Collection::Untagged => !note.trashed && !note.archived && note.tags().is_empty(),
             Collection::Todo => !note.trashed && !note.archived && note.has_open_todo(),
-            Collection::Today => {
-                !note.trashed && !note.archived && Self::note_is_today(note)
+            Collection::Today | Collection::ThisWeek | Collection::ThisMonth | Collection::ThisYear => {
+                let today = chrono::Local::now().date_naive();
+                !note.trashed && !note.archived && [note.created, note.modified].into_iter().any(|time| {
+                    self.collection.includes_date(time.with_timezone(&chrono::Local).date_naive(), today)
+                })
             }
             Collection::Locked => !note.trashed && note.encrypted,
             Collection::Pinned => note.pinned && !note.trashed && !note.archived,
@@ -2313,6 +2332,24 @@ impl eframe::App for BoarNoteApp {
             }
         }
         self.poll_cloud_open(ctx);
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(result) = crate::icloud::take_invitation() {
+                match result {
+                    Ok(()) => {
+                        self.prefs_open = true;
+                        self.prefs_tab = PrefTab::OpenCloud;
+                        if self.cloud_open.job.is_none() {
+                            self.cloud_open = CloudOpen::default();
+                            self.cloud_open.settings.provider = SyncProvider::ICloud;
+                            self.begin_cloud_discovery();
+                        }
+                    }
+                    Err(error) => self.toast(error),
+                }
+            }
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
         self.poll_cloud_connect(ctx);
         self.poll_cloud_sync(ctx);
         if self.saving_enabled { self.sync_inactive_workspaces(ctx); }
@@ -2320,6 +2357,8 @@ impl eframe::App for BoarNoteApp {
         theme::apply_context(ctx, &palette, self.store.settings.font_size);
         if !self.initialised {
             self.initialised = true;
+            #[cfg(target_os = "macos")]
+            crate::icloud::install_invite_handler();
             self.ensure_selection();
             self.last_save = Instant::now();
             if self.saving_enabled {
@@ -3433,109 +3472,57 @@ impl BoarNoteApp {
                 if cfg!(target_os = "macos") && ui.available_width() < 205.0 {
                     ui.add_space(26.0);
                 }
-                ui.horizontal(|ui| {
-                    let connected = self.store.settings.sync.connected;
-                    let sync_tip = if connected && !self.store.settings.sync.last_message.is_empty() {
-                        "Sync error · open synchronization settings".into()
-                    } else if connected {
-                        format!("{} · {}", self.store.settings.sync.provider.label(), short_sync_time(self.store.settings.sync.last_sync))
-                    } else { "Sync · not connected".into() };
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let icon_size = 22.0;
-                        if icons::icon_button(ui, Icon::Gear, p.sidebar_icon, icon_size, "Preferences").clicked() {
-                            actions.push(Action::Prefs);
-                        }
-                        let cloud = if connected && !self.store.settings.sync.last_message.is_empty() { Icon::CloudError } else { Icon::Cloud };
-                        if icons::icon_button(ui, cloud, p.sidebar_icon, icon_size, &sync_tip).clicked() {
-                            actions.push(Action::SyncSettings);
-                        }
-                        let response = egui::menu::menu_custom_button(
-                            ui, egui::Button::new("").min_size(Vec2::splat(34.0)).frame(false), |ui| {
-                            theme::menu_contents(ui, p);
-                            for item in &self.workspaces.entries {
-                                if ui.selectable_label(item.id == self.workspaces.active, &item.name).clicked() {
-                                    actions.push(Action::OpenWorkspace(item.id.clone()));
-                                    ui.close_menu();
-                                }
-                            }
-                            if ui.button("Manage workspaces…").clicked() {
-                                self.prefs_open = true;
-                                self.prefs_tab = PrefTab::Workspaces;
-                                ui.close_menu();
-                            }
-                        }).response;
-                        let tooltip = format!("Workspace · {}", self.workspaces.current().name);
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tooltip));
-                        if response.hovered() || response.has_focus() {
-                            ui.painter().rect_filled(response.rect, CornerRadius::same(5), ui.visuals().widgets.hovered.weak_bg_fill);
-                        }
-                        icons::paint(ui.painter(), Rect::from_center_size(response.rect.center(), Vec2::splat(22.0)), Icon::Workspace, p.sidebar_icon);
-                        response.on_hover_text(tooltip);
-
-                    });
-                });
-                ui.add(egui::Label::new(RichText::new(&self.workspaces.current().name)
-                    .size(theme::UI_HELP).color(p.sidebar_icon)).truncate());
                 ui.add_space(8.0);
-
-                let counts = self.sidebar_counts();
-                nav_row(ui, p, "Notes", counts.0, self.collection == Collection::All,
-                    Collection::All.icon(), 0.0, Some(&mut self.notes_expanded), || {
-                        actions.push(Action::SetCollection(Collection::All));
-                    });
-                if self.notes_expanded {
-                for (collection, label, count) in [
-                    (Collection::Untagged, "Untagged", counts.1),
-                    (Collection::Todo, "Todo", counts.2),
-                    (Collection::Today, "Today", counts.3),
-                    (Collection::Locked, "Locked", counts.4),
-                    (Collection::Pinned, "Pinned", counts.5),
-                ] {
-                    let selected = self.collection == collection;
-                    nav_row(
-                        ui,
-                        p,
-                        &label,
-                        count,
-                        selected,
-                        collection.icon(),
-                        24.0,
-                        None,
-                        || {
-                            actions.push(Action::SetCollection(collection.clone()));
-                        },
-                    );
-                }
-                }
-                ui.add_space(6.0);
-                nav_row(ui, p, "Trash", counts.7, self.collection == Collection::Trash,
-                    Collection::Trash.icon(), 0.0, None, || {
-                        actions.push(Action::SetCollection(Collection::Trash));
-                    });
-
-                ui.add_space(14.0);
 
                 let tags = model::tag_tree(&self.store);
                 let visible = self.visible_tags(&tags);
                 ScrollArea::vertical()
-                    .id_salt("tags-scroll")
+                    .id_salt("workspace-tree")
+                    .max_height((ui.available_height() - SIDEBAR_ROW_HEIGHT - 14.0).max(0.0))
                     .auto_shrink([false, false])
-                    .max_height(ui.available_height().max(80.0))
                     .show(ui, |ui| {
-                        for tag in visible {
-                            self.tag_row(ui, p, &tag, actions);
+                        for workspace in &self.workspaces.entries {
+                            let active = workspace.id == self.workspaces.active;
+                            nav_row(ui, p, &workspace.name, active && self.collection == Collection::All,
+                                Icon::Workspace, 14.0, active.then_some(&mut self.workspace_expanded), || {
+                                    actions.push(if active {
+                                        Action::SetCollection(Collection::All)
+                                    } else {
+                                        Action::OpenWorkspace(workspace.id.clone())
+                                    });
+                                });
+                            if active && self.workspace_expanded {
+                                for (filter, collection) in Collection::SIDEBAR_FILTERS {
+                                    if self.store.settings.sidebar_filters.contains(&filter) {
+                                        nav_row(ui, p, &collection.title(), self.collection == collection,
+                                            collection.icon(), 28.0, None, || actions.push(Action::SetCollection(collection)));
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(38.0);
+                                    ui.label(RichText::new("Tags").size(theme::UI_HELP).strong().color(p.sidebar_text));
+                                });
+                                if visible.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(38.0);
+                                        ui.label(RichText::new("No tags yet").size(theme::UI_HELP).color(p.sidebar_icon));
+                                    });
+                                }
+                                for tag in &visible {
+                                    self.tag_row(ui, p, tag, actions);
+                                }
+                            }
                         }
-                        if tags.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("Tags you type in a note\nappear here.")
-                                    .size(theme::UI_HELP)
-                                    .color(p.sidebar_icon),
-                            );
-                        }
+                        ui.add_space(6.0);
+                        nav_row(ui, p, "Trash", self.collection == Collection::Trash,
+                            Icon::Trash, 0.0, None, || actions.push(Action::SetCollection(Collection::Trash)));
                     });
-
+                ui.add_space(4.0);
+                let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(rule, CornerRadius::ZERO, p.sidebar_bg2);
+                nav_row(ui, p, "Settings", self.prefs_open, Icon::Gear, 0.0, None,
+                    || actions.push(Action::Prefs));
             });
     }
 
@@ -3558,9 +3545,9 @@ impl BoarNoteApp {
         out
     }
 
-    fn tag_row(&mut self, ui: &mut Ui, p: &Palette, tag: &TagInfo, actions: &mut Vec<Action>) {
+    fn tag_row(&self, ui: &mut Ui, p: &Palette, tag: &TagInfo, actions: &mut Vec<Action>) {
         let h = 25.0;
-        let indent = tag.depth as f32 * 12.0;
+        let indent = 14.0 + tag.depth as f32 * 12.0;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
         let selected = self.collection == Collection::Tag(tag.name.clone());
@@ -3649,43 +3636,6 @@ impl BoarNoteApp {
         });
     }
 
-    fn sidebar_counts(&self) -> (usize, usize, usize, usize, usize, usize, usize, usize) {
-        let mut all = 0;
-        let mut untagged = 0;
-        let mut todo = 0;
-        let mut today = 0;
-        let mut locked = 0;
-        let mut pinned = 0;
-        let mut archive = 0;
-        let mut trash = 0;
-        for n in &self.store.notes {
-            if n.trashed {
-                trash += 1;
-                continue;
-            }
-            if n.archived {
-                archive += 1;
-                continue;
-            }
-            all += 1;
-            if n.tags().is_empty() {
-                untagged += 1;
-            }
-            if n.has_open_todo() {
-                todo += 1;
-            }
-            if Self::note_is_today(n) {
-                today += 1;
-            }
-            if n.encrypted {
-                locked += 1;
-            }
-            if n.pinned {
-                pinned += 1;
-            }
-        }
-        (all, untagged, todo, today, locked, pinned, archive, trash)
-    }
 }
 
 fn desktop_menu_button(ui: &mut Ui, p: &Palette, title: &str, contents: impl FnOnce(&mut Ui)) -> egui::Response {
@@ -3737,26 +3687,32 @@ fn menu_item(ui: &mut Ui, actions: &mut Vec<Action>, action: Action, label: &str
     }
 }
 
+const SIDEBAR_ROW_HEIGHT: f32 = 26.0;
+
 fn nav_row(
     ui: &mut Ui,
     p: &Palette,
     label: &str,
-    _count: usize,
     selected: bool,
     icon: Icon,
-    indent: f32,
+    content_indent: f32,
     expanded: Option<&mut bool>,
     on_click: impl FnOnce(),
 ) {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
-    let content_indent = indent + if expanded.is_some() { 14.0 } else { 0.0 };
+    let (id, rect) = ui.allocate_space(Vec2::new(ui.available_width(), SIDEBAR_ROW_HEIGHT));
     let disclosure = Rect::from_min_size(rect.min, Vec2::new(16.0, rect.height()));
+    let mut label_rect = rect;
+    if expanded.is_some() {
+        label_rect.min.x = disclosure.max.x;
+    }
+    let resp = ui.interact(label_rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if selected {
-        ui.painter()
+        painter
             .rect_filled(rect, CornerRadius::same(5), p.sidebar_selected);
     } else if resp.hovered() {
-        ui.painter()
+        painter
             .rect_filled(rect, CornerRadius::same(5), p.sidebar_bg2);
     }
     icons::paint(
@@ -3768,7 +3724,7 @@ fn nav_row(
         icon,
         p.sidebar_icon,
     );
-    ui.painter().text(
+    painter.text(
         egui::pos2(rect.left() + content_indent + 34.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
@@ -3780,9 +3736,12 @@ fn nav_row(
         },
     );
     if let Some(expanded) = expanded {
-        icons::paint(ui.painter(), Rect::from_center_size(disclosure.center(), Vec2::splat(11.0)),
+        let toggle = ui.interact(disclosure, resp.id.with("disclosure"), Sense::click());
+        toggle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true,
+            if *expanded { "Collapse workspace" } else { "Expand workspace" }));
+        icons::paint(&painter, Rect::from_center_size(disclosure.center(), Vec2::splat(11.0)),
             if *expanded { Icon::ChevronDown } else { Icon::ChevronRight }, p.sidebar_icon);
-        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|point| disclosure.contains(point)) {
+        if toggle.clicked() {
             *expanded = !*expanded;
             return;
         }
@@ -3799,24 +3758,6 @@ fn paint_logo(ui: &mut Ui, rect: Rect, logo: &egui::TextureHandle) {
         logo.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
         Color32::WHITE,
     );
-}
-
-fn short_sync_time(last: Option<chrono::DateTime<chrono::Utc>>) -> String {
-    match last {
-        None => "not synced".to_string(),
-        Some(t) => {
-            let mins = (chrono::Utc::now() - t).num_minutes();
-            if mins <= 0 {
-                "synced now".to_string()
-            } else if mins < 60 {
-                format!("synced {mins}m ago")
-            } else if mins < 1440 {
-                format!("synced {}h ago", mins / 60)
-            } else {
-                format!("synced {}d ago", mins / 1440)
-            }
-        }
-    }
 }
 
 /// A circular toolbar button with a larger hit area than its outline.
@@ -4047,7 +3988,7 @@ impl BoarNoteApp {
                         let (title, hint) = match self.collection {
                             Collection::Locked => (
                                 "No encrypted notes",
-                                "Encrypted notes appear here. Use Encrypt note… in a note's menu to protect one with a password.",
+                                "Encrypted notes appear here. Use Lock note… in a note's menu to protect one with a password.",
                             ),
                             Collection::Trash => (
                                 "Trash is empty",
@@ -4493,7 +4434,7 @@ impl BoarNoteApp {
                                     });
                                     ui.close_menu();
                                 }
-                            } else if ui.button("Encrypt note…").clicked() {
+                            } else if ui.button("Lock note…").clicked() {
                                 actions.push(Action::Lock);
                                 ui.close_menu();
                             }
@@ -5193,7 +5134,7 @@ impl BoarNoteApp {
                         if ui.button("Unlock note").clicked() {
                             actions.push(Action::Unlock);
                         }
-                    } else if ui.button("Encrypt this note…").clicked() {
+                    } else if ui.button("Lock note…").clicked() {
                         actions.push(Action::Lock);
                     }
                     if note.encrypted {
@@ -5522,7 +5463,10 @@ fn settings_provider(ui: &mut Ui, provider: &mut SyncProvider, enabled: bool) {
                 .selected_text(provider.label())
                 .width(settings_field_width(ui))
                 .show_ui(ui, |ui| {
-                    for choice in [SyncProvider::Dropbox, SyncProvider::S3] {
+                    for choice in [SyncProvider::Dropbox, SyncProvider::S3,
+                        #[cfg(target_os = "macos")]
+                        SyncProvider::ICloud,
+                    ] {
                         ui.selectable_value(provider, choice, choice.label());
                     }
                 });
@@ -5574,7 +5518,7 @@ impl BoarNoteApp {
         let editor_palette;
         let editing_theme = self.prefs_tab == PrefTab::Themes && self.editing_theme.is_some();
         let p = if editing_theme {
-            editor_palette = theme::by_name(if p.dark { "Graphite Dark" } else { "Graphite" });
+            editor_palette = theme::by_name(if p.dark { "Moss Dark" } else { "Moss" });
             &editor_palette
         } else {
             p
@@ -5618,6 +5562,7 @@ impl BoarNoteApp {
                                 ui.label(RichText::new("App settings").strong().color(p.text_secondary));
                                 for (tab, label, icon) in [
                                     (PrefTab::Editor, "Editor", Icon::Pen),
+                                    (PrefTab::Sidebar, "Sidebar", Icon::List),
                                     (PrefTab::Themes, "Themes", Icon::Palette),
                                     (PrefTab::About, "About", Icon::Info),
                                 ] {
@@ -5662,6 +5607,7 @@ impl BoarNoteApp {
                                 ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
                                 match self.prefs_tab {
                                     PrefTab::Editor => self.prefs_editor(ui, p),
+                                    PrefTab::Sidebar => self.prefs_sidebar(ui, p),
                                     PrefTab::Themes => self.prefs_themes(ui, p, actions),
                                     PrefTab::Workspaces => self.prefs_workspace_overview(ui, p),
                                     PrefTab::WorkspaceDetails => self.prefs_workspaces(ui, p, actions),
@@ -5677,6 +5623,23 @@ impl BoarNoteApp {
         if modal.backdrop_response.clicked() {
             self.prefs_open = false;
         }
+    }
+
+    fn prefs_sidebar(&mut self, ui: &mut Ui, p: &Palette) {
+        prefs_heading(ui, p, "Sidebar", "Choose which filters appear above the tags in each workspace.");
+        settings_panel(ui, p, |ui| {
+            for (filter, collection) in Collection::SIDEBAR_FILTERS {
+                let mut visible = self.store.settings.sidebar_filters.contains(&filter);
+                if ui.checkbox(&mut visible, collection.title()).changed() {
+                    if visible {
+                        self.store.settings.sidebar_filters.insert(filter);
+                    } else {
+                        self.store.settings.sidebar_filters.remove(&filter);
+                    }
+                    self.mark_dirty();
+                }
+            }
+        });
     }
 
     fn prefs_editor(&mut self, ui: &mut Ui, p: &Palette) {
@@ -6070,6 +6033,8 @@ impl BoarNoteApp {
         self.store = store;
         self.library_revision = Self::library_revision();
         self.workspaces = registry;
+        self.workspace_expanded = true;
+        self.collapsed_tags.clear();
         self.html_text_view = None;
         self.selected = None;
         self.note_selection = None;
@@ -6226,6 +6191,10 @@ impl BoarNoteApp {
         self.cloud_open.job = None;
         if cancelled { return; }
         match result {
+            #[cfg(target_os = "macos")]
+            Ok(CloudOpenEvent::Sharing(result)) => {
+                if let Err(error) = result { self.toast(error); }
+            }
             Ok(CloudOpenEvent::Catalog(catalog)) => {
                 self.cloud_open.keys = Default::default();
                 self.cloud_open.catalog = Some(catalog);
@@ -6305,7 +6274,7 @@ impl BoarNoteApp {
                     self.cloud_open.job = Some(CloudJob { done: rx, cancelled: Arc::default() });
                     std::thread::spawn(move || {
                         let outcome = catalog.link(&workspace)
-                            .map(|()| CloudOpenEvent::Linked(workspace, catalog.settings));
+                            .map(|settings| CloudOpenEvent::Linked(workspace, settings));
                         let _ = tx.send(outcome);
                     });
                 }
@@ -6318,24 +6287,50 @@ impl BoarNoteApp {
             settings_provider(ui, &mut self.cloud_open.settings.provider, true);
             if self.cloud_open.settings.provider == SyncProvider::S3 {
                 Self::s3_fields(ui, p, &mut self.cloud_open.settings.s3, &mut self.cloud_open.keys, true);
-            } else {
+            } else if self.cloud_open.settings.provider == SyncProvider::Dropbox {
                 settings_dropbox_location(ui, &mut self.cloud_open.settings.dropbox_folder);
+            } else {
+                settings_form_row(ui, "Invitation link", |ui| {
+                    ui.add(TextEdit::singleline(&mut self.cloud_open.invitation).hint_text("Optional iCloud share link"));
+                });
             }
             settings_form_row(ui, "", |ui| {
                 find = ui.add_enabled(self.cloud_connect.is_none(), settings_primary(p, "Find workspaces")).clicked();
             });
         });
         if find {
-            self.cloud_open.error.clear();
-            let settings = self.cloud_open.settings.clone();
-            let keys = self.cloud_open.keys.clone();
-            let (tx, rx) = mpsc::channel();
-            let cancelled = Arc::new(AtomicBool::new(false));
-            self.cloud_open.job = Some(CloudJob { done: rx, cancelled: cancelled.clone() });
-            std::thread::spawn(move || {
-                let _ = tx.send(sync::discover(settings, keys, &cancelled).map(|catalog| CloudOpenEvent::Catalog(Box::new(catalog))));
-            });
+            self.begin_cloud_discovery();
         }
+    }
+
+    fn begin_cloud_discovery(&mut self) {
+        self.cloud_open.error.clear();
+        let settings = self.cloud_open.settings.clone();
+        let keys = self.cloud_open.keys.clone();
+        let invitation = self.cloud_open.invitation.trim().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.cloud_open.job = Some(CloudJob { done: rx, cancelled: cancelled.clone() });
+        std::thread::spawn(move || {
+            let result = if settings.provider == SyncProvider::ICloud {
+                sync::discover_icloud(settings, &invitation)
+            } else {
+                sync::discover(settings, keys, &cancelled)
+            };
+            let _ = tx.send(result.map(|catalog| CloudOpenEvent::Catalog(Box::new(catalog))));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn begin_icloud_sharing(&mut self) {
+        let account = self.store.settings.sync.account.clone();
+        let workspace = self.workspaces.current().clone();
+        let (tx, rx) = mpsc::channel();
+        self.cloud_open.job = Some(CloudJob { done: rx, cancelled: Arc::default() });
+        std::thread::spawn(move || {
+            let result = crate::icloud::show_sharing(&account, &workspace.id, &workspace.name);
+            let _ = tx.send(Ok(CloudOpenEvent::Sharing(result)));
+        });
     }
 
     fn s3_fields(ui: &mut Ui, p: &Palette, settings: &mut crate::s3::Settings, keys: &mut crate::s3::Keys, enabled: bool) -> bool {
@@ -6373,6 +6368,7 @@ impl BoarNoteApp {
             settings_provider(ui, &mut provider, !connected && !connecting);
             if provider != self.store.settings.sync.provider {
                 self.store.settings.sync.provider = provider;
+                self.store.settings.sync.icloud_location = None;
                 self.store.settings.sync.last_sync = None;
                 self.store.settings.sync.last_message.clear();
                 self.mark_dirty();
@@ -6388,8 +6384,16 @@ impl BoarNoteApp {
                 self.mark_dirty();
             }
             let sync = &self.store.settings.sync;
+            let own_icloud = connected && provider == SyncProvider::ICloud &&
+                sync.icloud_location.as_ref().is_none_or(|location| location.owner.is_empty());
+            #[cfg(target_os = "macos")]
+            let can_share = own_icloud && sync.last_sync.is_some() && self.cloud_open.job.is_none();
             if connected {
-                settings_form_row(ui, "Account", |ui| { ui.label(&sync.account); });
+                if provider == SyncProvider::ICloud {
+                    settings_form_row(ui, "Account", |ui| { ui.label(if own_icloud { "iCloud" } else { "Shared via iCloud" }); });
+                } else {
+                    settings_form_row(ui, "Account", |ui| { ui.label(&sync.account); });
+                }
                 if provider == SyncProvider::Dropbox {
                     if let Some(folder) = &sync.dropbox_folder {
                         settings_form_row(ui, "Dropbox folder", |ui| { ui.label(folder); });
@@ -6407,19 +6411,27 @@ impl BoarNoteApp {
                     if provider == SyncProvider::Dropbox {
                         job.show_progress(ui, "Complete sign-in in your browser", true);
                     } else {
-                        job.show_progress(ui, "Checking bucket access…", false);
+                        job.show_progress(ui, if provider == SyncProvider::ICloud { "Checking iCloud access…" }
+                            else { "Checking bucket access…" }, false);
                     }
                 } else if syncing {
                     ui.spinner();
                     ui.label("Syncing…");
                 } else if connected {
                     if ui.add(settings_primary(p, "Sync now")).clicked() { actions.push(Action::SyncNow); }
+                    #[cfg(target_os = "macos")]
+                    if own_icloud && ui.add_enabled(can_share, egui::Button::new("Share workspace…"))
+                        .on_disabled_hover_text("Sync this workspace before sharing it.").clicked()
+                    {
+                        self.begin_icloud_sharing();
+                    }
                     if ui.button("Disconnect").clicked() {
                         match sync::forget_token(provider) {
                             Ok(()) => {
                                 self.store.settings.sync.connected = false;
                                 self.sync_caches.remove(&self.workspaces.active);
                                 self.store.settings.sync.account.clear();
+                                self.store.settings.sync.icloud_location = None;
                                 self.store.settings.sync.last_sync = None;
                                 self.store.settings.sync.last_message.clear();
                                 self.mark_dirty();
@@ -6448,16 +6460,9 @@ impl BoarNoteApp {
         });
     }
 
-    fn prefs_about(&mut self, ui: &mut Ui, p: &Palette, actions: &mut Vec<Action>) {
-        ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
-            paint_logo(ui, rect, &self.logo);
-            ui.add_space(10.0);
-            ui.label(RichText::new("Boar Note").size(28.0).strong().color(p.text));
-            ui.label(RichText::new(format!("Version {}", model::VERSION)).size(theme::UI_HELP).color(p.text_secondary));
-            ui.add_space(8.0);
-            ui.label(RichText::new("A local-first Markdown notebook for Linux, macOS and Windows.").size(theme::UI_HELP).color(p.text_secondary));
-            ui.add_space(14.0);
+    fn prefs_about(&self, ui: &mut Ui, p: &Palette, actions: &mut Vec<Action>) {
+        settings_panel(ui, p, |ui| self.about_content(ui, p));
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Keyboard shortcuts").clicked() {
                 actions.push(Action::Shortcuts);
             }
@@ -6465,6 +6470,34 @@ impl BoarNoteApp {
                 let _ = open_path(&model::data_dir());
             }
         });
+    }
+
+    fn about_content(&self, ui: &mut Ui, p: &Palette) {
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+            paint_logo(ui, rect, &self.logo);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(model::APP_NAME).size(24.0).strong().color(p.heading()));
+                ui.label(RichText::new(format!("Version {}", model::VERSION)).color(p.text_secondary));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label("By");
+                    ui.hyperlink_to("Emanuele Longo", "http://apps.0x7f.it/");
+                });
+            });
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new("A local-first Markdown notebook.").color(p.text_secondary));
+        ui.separator();
+        for (label, url) in [
+            ("Boar Note website", "https://boar.0x7f.it/"),
+            ("Source code on GitHub", "https://github.com/emanuelelongo/boar"),
+            ("Support", "https://github.com/emanuelelongo/boar/issues"),
+            ("Privacy policy", "https://boar.0x7f.it/privacy.html"),
+            ("License", "https://github.com/emanuelelongo/boar/blob/main/LICENSE"),
+        ] {
+            ui.hyperlink_to(label, url);
+        }
     }
 }
 
@@ -6560,7 +6593,7 @@ impl BoarNoteApp {
                         dialog_title(
                             ui,
                             p,
-                            "Encrypt this note",
+                            "Lock note",
                             "Choose a password. It cannot be recovered if you forget it.",
                         );
                         ui.add_space(8.0);
@@ -6613,7 +6646,7 @@ impl BoarNoteApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Encrypt note").size(theme::UI_HELP).color(p.accent_text()),
+                                        RichText::new("Lock note").size(theme::UI_HELP).color(p.accent_text()),
                                     )
                                     .fill(p.accent),
                                 )
@@ -6630,7 +6663,7 @@ impl BoarNoteApp {
                                             Ok(()) => {
                                                 self.passwords.insert(note_id.clone(), pw);
                                                 self.mark_dirty();
-                                                self.toast("Note encrypted");
+                                                self.toast("Note locked");
                                                 close_after.set(true);
                                             }
                                             Err(err) => *error = err,
@@ -6905,28 +6938,11 @@ impl BoarNoteApp {
                         }
                     }
                     Dialog::About => {
-                        ui.vertical_centered(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
-                            paint_logo(ui, rect, &self.logo);
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Boar Note").size(26.0).strong().color(p.text));
-                            ui.label(
-                                RichText::new(format!("Version {}", model::VERSION))
-                                    .size(theme::UI_HELP)
-                                    .color(p.text_secondary),
-                            );
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("A quiet, local-first Markdown notebook.")
-                                    .size(theme::UI_BODY)
-                                    .color(p.text_secondary),
-                            );
-                            ui.add_space(12.0);
-                            if ui.button("Close").clicked() {
-                                close_after.set(true);
-                            }
-                        });
+                        self.about_content(ui, p);
+                        ui.add_space(8.0);
+                        if ui.button("Close").clicked() {
+                            close_after.set(true);
+                        }
                     }
                     Dialog::TagIcon { tag } => {
                         ui.set_width(566.0);
@@ -7201,7 +7217,7 @@ mod dialog_tests {
         installed.name = "Renamed in cloud".into();
         let new = model::Workspace { id: model::new_workspace_id(), name: "Default".into() };
         app.cloud_open.catalog = Some(Box::new(sync::CloudCatalog::for_test(vec![installed, new])));
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| app.prefs_open_cloud(ui, &palette));
         });
@@ -7221,7 +7237,7 @@ mod dialog_tests {
         let (send, done) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         app.cloud_connect = Some(CloudJob { done, cancelled: cancelled.clone() });
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let mut render = |events| ctx.run(egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 480.0))),
             events, ..Default::default()
@@ -7260,7 +7276,7 @@ mod dialog_tests {
         let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
         let mut app = BoarNoteApp::new(&creation, Some(shot), None);
         let frame = eframe::Frame::_new_kittest();
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         app.apply_action(Action::Import, &ctx);
         for events in [vec![], vec![egui::Event::Paste(path.to_string_lossy().into_owned())], vec![
             egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true,
@@ -7289,7 +7305,7 @@ mod dialog_tests {
         let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
         let mut app = BoarNoteApp::new(&creation, Some(shot), None);
         let frame = eframe::Frame::_new_kittest();
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let (send, receive) = mpsc::channel();
         app.import_dialog = Some(ImportDialog { picker: Some(receive), ..Default::default() });
 
@@ -7316,7 +7332,7 @@ mod dialog_tests {
         app.store.settings.live_preview = true;
         let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1450.0, 800.0));
 
-        for theme in ["Graphite", "Graphite Dark"] {
+        for theme in ["Moss", "Moss Dark"] {
             let palette = theme::by_name(theme);
             ctx.set_visuals(theme::visuals(&palette));
             app.store.settings.line_width = "Wide".into();
@@ -7348,7 +7364,7 @@ mod dialog_tests {
             assert_eq!(app.store.settings.line_width, "Max");
         }
 
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         for preview in [false, true] {
             app.store.settings.preview = preview;
             let mut pane_left = 0.0;
@@ -7393,7 +7409,7 @@ mod dialog_tests {
         app.store.notes = vec![note];
         app.store.settings.line_width = "Narrow".into();
         let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 700.0));
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut pane_left = 0.0;
 
@@ -7486,7 +7502,7 @@ mod dialog_tests {
             ..Default::default()
         }, |ctx| {
             let mut actions = Vec::new();
-            app.note_list(ctx, &theme::by_name("Graphite"), &mut actions);
+            app.note_list(ctx, &theme::by_name("Moss"), &mut actions);
             for action in actions { app.apply_action(action, ctx); }
         });
         frame(vec![]);
@@ -7521,7 +7537,7 @@ mod dialog_tests {
         )));
         state.store(&ctx, editor_id);
         ctx.memory_mut(|memory| memory.request_focus(editor_id));
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let render = |app: &mut BoarNoteApp, events| ctx.run(egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 650.0))),
             events,
@@ -7597,7 +7613,7 @@ mod dialog_tests {
         app.store.notes = vec![Note::from_seed(id, source, 0, 0)];
         app.selected = Some(id.into());
         let editor_id = egui::Id::new(("note-editor", id));
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let mut frame = |events| {
             let _ = ctx.run(egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 650.0))),
@@ -7878,7 +7894,7 @@ mod dialog_tests {
             ..Default::default()
         }, |ctx| {
             let mut actions = Vec::new();
-            app.editor_panel(ctx, &theme::by_name("Graphite"), &mut actions);
+            app.editor_panel(ctx, &theme::by_name("Moss"), &mut actions);
             for action in actions {
                 app.apply_action(action, ctx);
             }
@@ -7943,7 +7959,7 @@ mod dialog_tests {
             }, |ctx| {
                 let mut actions = Vec::new();
                 app.note_history_mouse(ctx, &mut actions);
-                app.editor_panel(ctx, &theme::by_name("Graphite"), &mut actions);
+                app.editor_panel(ctx, &theme::by_name("Moss"), &mut actions);
                 for action in actions { app.apply_action(action, ctx); }
             });
         };
@@ -7987,7 +8003,7 @@ mod dialog_tests {
         }, |ctx| {
             let mut actions = Vec::new();
             app.note_history_mouse(ctx, &mut actions);
-            app.editor_panel(ctx, &theme::by_name("Graphite"), &mut actions);
+            app.editor_panel(ctx, &theme::by_name("Moss"), &mut actions);
             for action in actions { app.apply_action(action, ctx); }
         });
         editor::jump_to_source(&ctx, "caret", (3, 3), true);
@@ -8029,7 +8045,7 @@ mod dialog_tests {
         app.store.notes = vec![Note::from_seed(id, source, 0, 0)];
         app.selected = Some(id.into());
         let editor_id = egui::Id::new(("note-editor", id));
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         theme::apply_context(&ctx, &palette, app.store.settings.font_size);
         let mut render = || ctx.run_ui(egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0))),
@@ -8127,7 +8143,7 @@ mod dialog_tests {
 
     #[test]
     fn note_row_context_menu_offers_actions_for_the_current_selection() {
-        for (theme_name, trashed) in [("Graphite", true), ("Graphite Dark", false)] {
+        for (theme_name, trashed) in [("Moss", true), ("Moss Dark", false)] {
             let ctx = egui::Context::default();
             let creation = eframe::CreationContext::_new_kittest(ctx.clone());
             let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
@@ -8207,7 +8223,7 @@ mod dialog_tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
                 events,
                 ..Default::default()
-            }, |ctx| app.editor_panel(ctx, &theme::by_name("Graphite"), &mut Vec::new()));
+            }, |ctx| app.editor_panel(ctx, &theme::by_name("Moss"), &mut Vec::new()));
             output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text().len() >= source.len() => Some(
                     text.pos.y + text.galley.pos_from_cursor(egui::text::CCursor::new(caret)).center().y,
@@ -8247,7 +8263,7 @@ mod dialog_tests {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
                     events,
                     ..Default::default()
-                }, |ctx| app.editor_panel(ctx, &theme::by_name("Graphite"), &mut Vec::new()));
+                }, |ctx| app.editor_panel(ctx, &theme::by_name("Moss"), &mut Vec::new()));
                 output.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Text(text)
                         if text.galley.text() == title && (0.0..44.0).contains(&text.pos.y)
@@ -8291,7 +8307,7 @@ mod dialog_tests {
                     time: Some(time),
                     events,
                     ..Default::default()
-                }, |ctx| app.editor_panel(ctx, &theme::by_name("Graphite"), &mut Vec::new()));
+                }, |ctx| app.editor_panel(ctx, &theme::by_name("Moss"), &mut Vec::new()));
                 output.shapes.iter().find_map(|shape| match &shape.shape {
                     egui::Shape::Text(text) if text.galley.text() == source => Some(text.pos),
                     _ => None,
@@ -8391,7 +8407,7 @@ mod dialog_tests {
         // First warm up the modal so its tracked rectangle can receive input.
         render(Vec::new());
         let list = render(Vec::new());
-        let using = position(&list, "Using Graphite").unwrap();
+        let using = position(&list, "Using Moss").unwrap();
         let customize = position(&list, "Customize").unwrap();
         assert!(customize.x > using.x);
         assert!((customize.y - using.y).abs() < 4.0);
@@ -8412,7 +8428,7 @@ mod dialog_tests {
         let list = click(position(&editor, "Back to themes").unwrap());
         assert!(position(&list, "Using Custom 1").is_some());
         let custom = position(&list, "Custom 1").unwrap();
-        let first_preset = position(&list, "Graphite").unwrap();
+        let first_preset = position(&list, "Moss").unwrap();
         assert!(custom.y > first_preset.y);
         assert!(position(&list, "Delete").is_some());
         let editor = click(position(&list, "Customize").unwrap());
@@ -8422,7 +8438,7 @@ mod dialog_tests {
         let confirm = click(position(&list, "Delete").unwrap());
         assert!(position(&confirm, "Delete custom theme").is_some());
         let list = click(position(&confirm, "Delete theme").unwrap());
-        assert!(position(&list, "Using Graphite").is_some());
+        assert!(position(&list, "Using Moss").is_some());
         assert!(position(&list, "Delete").is_none());
     }
 
@@ -8541,7 +8557,7 @@ mod dialog_tests {
         let creation = eframe::CreationContext::_new_kittest(ctx.clone());
         let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
         let mut app = BoarNoteApp::new(&creation, Some(shot), None);
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         theme::apply_context(&ctx, &palette, 13.0);
         let text_rect = |output: &egui::FullOutput, label: &str| {
             output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -8588,7 +8604,7 @@ mod dialog_tests {
             photo: false,
         };
         let mut app = BoarNoteApp::new(&creation, Some(shot), None);
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let mut frame = |events| {
             ctx.run(egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1440.0, 900.0))),
@@ -8620,12 +8636,33 @@ mod dialog_tests {
     }
 
     #[test]
-    fn sidebar_groups_note_filters_and_keeps_trash_outside() {
+    fn date_filters_use_calendar_periods() {
+        let date = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        let today = date(2026, 1, 2);
+        let same_week = date(2025, 12, 31);
+        let next_week = date(2026, 1, 5);
+        assert!(Collection::Today.includes_date(today, today));
+        assert!(!Collection::Today.includes_date(same_week, today));
+        assert!(Collection::ThisWeek.includes_date(same_week, today));
+        assert!(!Collection::ThisWeek.includes_date(next_week, today));
+        assert!(Collection::ThisMonth.includes_date(next_week, today));
+        assert!(!Collection::ThisMonth.includes_date(same_week, today));
+        assert!(!Collection::ThisMonth.includes_date(date(2025, 1, 2), today));
+        assert!(Collection::ThisYear.includes_date(date(2026, 12, 31), today));
+        assert!(!Collection::ThisYear.includes_date(same_week, today));
+    }
+
+    #[test]
+    fn sidebar_shows_workspace_tags_and_keeps_trash_outside() {
         let ctx = egui::Context::default();
         let creation = eframe::CreationContext::_new_kittest(ctx.clone());
         let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
         let mut app = BoarNoteApp::new(&creation, Some(shot), None);
-        let palette = theme::by_name("Graphite");
+        app.workspaces.entries.push(model::Workspace { id: "research".into(), name: "Research".into() });
+        let mut note = Note::new();
+        note.body = "#travel/coast".into();
+        app.store.notes.push(note);
+        let palette = theme::by_name("Moss");
         let mut actions = Vec::new();
         let mut render = |events| ctx.run(egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 800.0))),
@@ -8636,20 +8673,39 @@ mod dialog_tests {
             egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
             _ => None,
         });
-        let notes = position(&output, "Notes").unwrap();
-        let child = position(&output, "Untagged").unwrap();
-        assert!(child.x > notes.x);
-        assert!(position(&output, "Trash").unwrap().x < child.x);
-        assert!(position(&output, "+  New tag").is_none());
-        let click = egui::pos2(12.0, notes.y + 6.0);
+        let workspace = position(&output, "Default").unwrap();
+        let tag = position(&output, "travel").unwrap();
+        let child = position(&output, "coast").unwrap();
+        assert!(child.x > tag.x && tag.x > workspace.x);
+        assert!(position(&output, "Research").unwrap().y > child.y);
+        let sections = ["Default", "Today", "This Week", "Locked", "Pinned", "Tags", "travel"];
+        assert!(sections.windows(2).all(|pair| position(&output, pair[0]).unwrap().y < position(&output, pair[1]).unwrap().y));
+        for filter in ["This Month", "This Year", "Untagged", "Todo"] {
+            assert!(position(&output, filter).is_none());
+        }
+        let click = egui::pos2(12.0, workspace.y + 6.0);
         let pointer = |pressed| egui::Event::PointerButton {
             pos: click, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
         };
         render(vec![egui::Event::PointerMoved(click), pointer(true)]);
         render(vec![pointer(false)]);
         let collapsed = render(Vec::new());
-        assert!(position(&collapsed, "Untagged").is_none());
+        for label in &sections[1..] {
+            assert!(position(&collapsed, label).is_none());
+        }
+        assert!(position(&collapsed, "Research").is_some());
         assert!(position(&collapsed, "Trash").is_some());
+        assert!(position(&collapsed, "Settings").unwrap().y > position(&output, "Trash").unwrap().y);
+        drop(render);
+        app.workspace_expanded = true;
+        app.store.settings.sidebar_filters.remove(&SidebarFilter::Today);
+        app.store.settings.sidebar_filters.insert(SidebarFilter::ThisYear);
+        app.store.settings.sidebar_filters.remove(&SidebarFilter::Locked);
+        let output = ctx.run(egui::RawInput::default(), |ctx| app.sidebar(ctx, &palette, &mut actions));
+        assert!(position(&output, "Today").is_none());
+        assert!(position(&output, "This Year").is_some());
+        assert!(position(&output, "Locked").is_none());
+        assert!(position(&output, "This Year").unwrap().y < position(&output, "Tags").unwrap().y);
     }
 
     #[test]
@@ -8671,7 +8727,7 @@ mod dialog_tests {
             password: "a test password".to_owned(),
             error: String::new(),
         });
-        let palette = theme::by_name("Graphite");
+        let palette = theme::by_name("Moss");
         let mut render = |ctx: &egui::Context| {
             let dialog = app.dialog.clone().unwrap();
             app.dialog_modal(ctx, &palette, dialog, &mut Vec::new());

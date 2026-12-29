@@ -315,17 +315,38 @@ enum LibraryCoding {
     }
 }
 
+enum SidebarFilter: String, CaseIterable {
+    case today, thisWeek, thisMonth, thisYear, untagged, todo, locked, pinned
+
+    static let defaults = [Self.today, .thisWeek, .locked, .pinned].map(\.rawValue).joined(separator: ",")
+
+    var collection: NoteCollection {
+        switch self {
+        case .today: .today
+        case .thisWeek: .thisWeek
+        case .thisMonth: .thisMonth
+        case .thisYear: .thisYear
+        case .untagged: .untagged
+        case .todo: .todo
+        case .locked: .locked
+        case .pinned: .pinned
+        }
+    }
+}
+
 enum NoteCollection: Hashable {
-    case notes, untagged, todo, today, locked, pinned, trash, archive, tag(String)
+    case notes, untagged, todo, today, thisWeek, thisMonth, thisYear, locked, pinned, trash, archive, tag(String)
+    static let dateFilters: [Self] = [.today, .thisWeek, .thisMonth, .thisYear]
     var title: String {
         switch self {
         case .notes: "Notes"; case .untagged: "Untagged"; case .todo: "Todo"; case .today: "Today"
+        case .thisWeek: "This Week"; case .thisMonth: "This Month"; case .thisYear: "This Year"
         case .locked: "Locked"; case .pinned: "Pinned"; case .trash: "Trash"; case .archive: "Archive"; case .tag(let tag): tag
         }
     }
     var symbol: String {
         switch self {
-        case .notes: "note.text"; case .untagged: "tray"; case .todo: "checklist"; case .today: "calendar"
+        case .notes: "note.text"; case .untagged: "tray"; case .todo: "checklist"; case .today, .thisWeek, .thisMonth, .thisYear: "calendar"
         case .locked: "lock"; case .pinned: "pin"; case .trash: "trash"; case .archive: "archivebox"; case .tag: "number"
         }
     }
@@ -338,12 +359,21 @@ enum NoteCollection: Hashable {
         case .notes: return true
         case .untagged: return note.tags.isEmpty
         case .todo: return !note.encrypted && note.hasTodo
-        case .today: return Calendar.current.isDate(note.created, inSameDayAs: now) || Calendar.current.isDate(note.modified, inSameDayAs: now)
+        case .today: return includesDate(of: note, now: now, granularity: .day)
+        case .thisWeek: return includesDate(of: note, now: now, granularity: .weekOfYear)
+        case .thisMonth: return includesDate(of: note, now: now, granularity: .month)
+        case .thisYear: return includesDate(of: note, now: now, granularity: .year)
         case .locked: return note.encrypted
         case .pinned: return note.pinned
         case .tag(let tag): return note.tags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame || $0.lowercased().hasPrefix(tag.lowercased()+"/") }
         default: return false
         }
+    }
+
+    private func includesDate(of note: Note, now: Date, granularity: Calendar.Component) -> Bool {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = .current
+        return [note.created, note.modified].contains { calendar.isDate($0, equalTo: now, toGranularity: granularity) }
     }
 }
 

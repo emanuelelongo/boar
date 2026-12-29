@@ -7,9 +7,9 @@ struct NotePalette: Codable, Equatable, Identifiable {
     var colors: [UInt32]
 
     static let presets: [Self] = [
-        .init(id: "Graphite", name: "Graphite", dark: false, colors: [0xFFFFFF, 0x444444, 0x606060, 0xB7353C, 0x2E3235, 0xD1D1D1, 0xB7353C, 0xD3FFA4]),
-        .init(id: "Graphite Dark", name: "Graphite Dark", dark: true, colors: [0x1D1E1F, 0xDFE0E0, 0xB5B8BA, 0x44A2E5, 0x2C2D2F, 0xC3C5C7, 0x44A2E5, 0x465B33]),
-        .init(id: "GitHub Light", name: "GitHub Light", dark: false, colors: [0xFFFFFF, 0x1F2328, 0x505861, 0x1158A7, 0xF6F8FA, 0x414B56, 0x0754AA, 0xFFF0BC]),
+        .init(id: "Graphite", name: "Moss", dark: false, colors: [0xFAF9F4, 0x30352C, 0x5C6258, 0x2F7246, 0x2D342F, 0xD3DAD0, 0x256843, 0xD9ECAF]),
+        .init(id: "Graphite Dark", name: "Moss Dark", dark: true, colors: [0x20251F, 0xDEE4DA, 0xB8C2B3, 0xA5C778, 0x282F26, 0xC6CFC1, 0xB4D895, 0x4A6038]),
+        .init(id: "GitHub Light", name: "Slate Blue", dark: false, colors: [0xFFFFFF, 0x444444, 0x606060, 0x1158A7, 0x2E3235, 0xD1D1D1, 0x1158A7, 0xD3FFA4]),
         .init(id: "Solarized Light", name: "Solarized Light", dark: false, colors: [0xFDF6E3, 0x24434D, 0x485A59, 0x14618A, 0xEDE4CD, 0x3B514F, 0x145F88, 0xF5E0A2]),
         .init(id: "Catppuccin Latte", name: "Catppuccin Latte", dark: false, colors: [0xEFF1F5, 0x34374B, 0x4B5068, 0x6C348E, 0xDCE0E8, 0x454962, 0x5D3286, 0xF3DFAD]),
         .init(id: "One Dark", name: "One Dark", dark: true, colors: [0x282C34, 0xE5E9F0, 0xC0C9D7, 0x76BBF2, 0x21252B, 0xC3CCDA, 0x88C7F8, 0x584B32]),
@@ -94,6 +94,7 @@ struct RoundButton: View {
 
 @main
 struct BoarNoteApp: App {
+    @UIApplicationDelegateAdaptor(ICloudAppDelegate.self) private var appDelegate
     @State private var workspaces = WorkspaceManager()
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("customPalettes") private var customPalettes = Data()

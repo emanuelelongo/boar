@@ -23,8 +23,6 @@ pub enum Icon {
     Check,
     Folder,
     Workspace,
-    Cloud,
-    CloudError,
     Pen,
     Menu,
     Duplicate,
@@ -222,14 +220,13 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([p(l, c.y), p(r, c.y)], stroke);
         }
         Icon::Gear => {
-            for (i, dx) in [-0.12, 0.12, -0.12].iter().enumerate() {
-                let y = c.y + (i as f32 - 1.0) * s * 0.24;
-                let x = c.x + dx * s;
-                let radius = s * 0.085;
-                painter.line_segment([p(l,y),p(x-radius,y)],stroke);
-                painter.line_segment([p(x+radius,y),p(r,y)],stroke);
-                painter.circle_stroke(p(x,y),radius,stroke);
-            }
+            let teeth = (0..6).flat_map(|tooth| {
+                let angle = tooth as f32 * std::f32::consts::TAU / 6.0;
+                [(-0.36, 0.25), (-0.23, 0.35), (0.23, 0.35), (0.36, 0.25)]
+                    .map(|(offset, radius)| c + Vec2::angled(angle + offset) * (s * radius))
+            }).collect();
+            painter.add(egui::Shape::closed_line(teeth, stroke));
+            painter.circle_stroke(c, s * 0.12, stroke);
         }
         Icon::Pin => {
             painter.add(egui::Shape::closed_line(
@@ -331,19 +328,6 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             let split = outer.left() + s * 0.25;
             painter.line_segment([p(split, outer.top()), p(split, outer.bottom())], stroke);
             painter.line_segment([p(split, c.y - s * 0.11), p(outer.right(), c.y - s * 0.11)], stroke);
-        }
-        Icon::Cloud | Icon::CloudError => {
-            let points = [
-                (-0.22,0.22),(-0.31,0.17),(-0.34,0.07),(-0.31,-0.02),
-                (-0.22,-0.08),(-0.16,-0.08),(-0.12,-0.22),(0.0,-0.28),
-                (0.13,-0.24),(0.21,-0.12),(0.21,-0.03),(0.30,0.01),
-                (0.34,0.10),(0.30,0.19),(0.22,0.22),(-0.22,0.22),
-            ].map(|(x,y)| p(c.x+x*s,c.y+y*s)).to_vec();
-            painter.add(egui::Shape::line(points,stroke));
-            if matches!(icon, Icon::CloudError) {
-                painter.line_segment([p(c.x, c.y - s * 0.14), p(c.x, c.y + s * 0.01)], stroke);
-                painter.circle_filled(p(c.x, c.y + s * 0.11), s * 0.036, stroke.color);
-            }
         }
         Icon::Pen => {
             painter.add(egui::Shape::line(
@@ -508,42 +492,16 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Formatting => {
-            let width = s * 0.34;
-            let gap = s * 0.17;
-            let base = c.y + s * 0.18;
-            let left = c.x - width * 1.5 - gap;
-            let italic = left + width + gap;
-            let underline = italic + width + gap;
-            let curve = |points| {
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    points, false, Color32::TRANSPARENT, stroke,
-                ));
-            };
-
-            let middle = t + (base - t) * 0.46;
-            let lobe = left + width * (4.0 / 3.0);
-            painter.line_segment([p(left, t), p(left, base)], stroke);
-            for (top, bottom) in [(t, middle), (middle, base)] {
-                curve([p(left, top), p(lobe, top), p(lobe, bottom), p(left, bottom)]);
+            let left = c.x - s * 0.45;
+            let peak = c.x - s * 0.23;
+            let right = c.x - s * 0.01;
+            painter.add(egui::Shape::line(vec![p(left, b), p(peak, t), p(right, b)], stroke));
+            painter.line_segment([p(peak - s * 0.12, c.y + s * 0.03), p(peak + s * 0.12, c.y + s * 0.03)], stroke);
+            for offset in [-0.20, 0.0, 0.20] {
+                let y = c.y + offset * s;
+                let end = if offset > 0.0 { c.x + s * 0.36 } else { c.x + s * 0.48 };
+                painter.line_segment([p(c.x + s * 0.16, y), p(end, y)], stroke);
             }
-
-            let slant = width * 0.32;
-            painter.line_segment([p(italic + slant, t), p(italic + width, t)], stroke);
-            painter.line_segment([p(italic, base), p(italic + width - slant, base)], stroke);
-            painter.line_segment([
-                p(italic + (width + slant) / 2.0, t),
-                p(italic + (width - slant) / 2.0, base),
-            ], stroke);
-
-            let shoulder = base - width / 2.0;
-            let bend = shoulder + (base - shoulder) * (4.0 / 3.0);
-            let right = underline + width;
-            // The horizontal strokes of B and I extend half a stroke above t.
-            let cap = t - w / 2.0;
-            painter.line_segment([p(underline, cap), p(underline, shoulder)], stroke);
-            painter.line_segment([p(right, cap), p(right, shoulder)], stroke);
-            curve([p(underline, shoulder), p(underline, bend), p(right, bend), p(right, shoulder)]);
-            painter.line_segment([p(underline, b), p(right, b)], stroke);
         }
         Icon::Italic => {
             let top = c.y - s * 0.29;

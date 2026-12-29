@@ -10,7 +10,7 @@ This note is a hands-on guide to Boar Note on desktop. Try editing the examples,
 
 - Press **Cmd/Ctrl+N** to create a note. **Quick Open** jumps to a note by title. **Find** searches the current note and can replace matches.
 - Type a tag such as #projects/boarnote to file this note. Select its parent in the sidebar to see notes filed under nested tags.
-- Pin useful notes, archive finished work, and use **Trash** to restore or permanently delete notes. The sidebar also collects today's notes, tasks, untagged notes and locked notes.
+- Pin useful notes, archive finished work, and use **Trash** to restore or permanently delete notes.
 - Switch to **Reading View** for a clean page. In the editor, click the heading control in the margin to fold a section, change its level or copy its Markdown heading link.
 - Open **Preferences** for themes, typography, line spacing and page width. **Focus Mode** hides distractions, and **Typewriter Mode** gives the current text more room around it. The note info panel shows word and character counts.
 
@@ -99,7 +99,7 @@ A footnote adds detail without interrupting the sentence.[^1] Click either label
 - Set a note to **Read-only** to prevent accidental edits, or **Encrypt** it with a password to lock its contents.
 - Use **File → Import Notes or Backup** or **Backup Notes** to move or back up your library.
 - Use **Export** for Markdown, HTML, plain text, RTF, Word, EPUB, JPG, TextBundle or JSON. Use **Print / Save as PDF** for a PDF.
-- Use the workspace selector beside the cloud to switch libraries. Manage them in **Settings → Workspaces**.
-- Click the cloud to connect the current workspace to Dropbox or an S3-compatible bucket. Use **Sync now** or scroll past the top of the note list.
+- Select a workspace in the sidebar to switch libraries. Its tags appear beneath it. Manage them in **Settings → Workspaces**.
+- Open the workspace's sync settings to connect it to Dropbox, an S3-compatible bucket, or iCloud on macOS. Use **Sync now** or scroll past the top of the note list.
 
 [^1]: This is the footnote definition. Its label matches the reference in the text.

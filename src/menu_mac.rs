@@ -258,13 +258,13 @@ pub fn install(ctx: &egui::Context) {
     let main = objc2_app_kit::NSMenu::new(mtm);
 
     // The app menu: the first item of the main menu carries the app submenu.
-    let (app_menu, app_item) = submenu(mtm, "Boar Note");
+    let (app_menu, app_item) = submenu(mtm, "Boar");
     add(mtm, &app_menu, &mut flat, act("About Boar Note", "", Mods::Plain, Action::About), &target);
     add(mtm, &app_menu, &mut flat, act("Preferences…", ",", Mods::Cmd, Action::Prefs), &target);
-    add(mtm, &app_menu, &mut flat, act("Quit Boar Note", "q", Mods::Cmd, Action::Quit), &target);
+    add(mtm, &app_menu, &mut flat, act("Quit Boar", "q", Mods::Cmd, Action::Quit), &target);
     separator(mtm, &app_menu);
-    app_menu.addItem(&system_item(mtm, "Hide Boar Note", sel!(hide:), "h"));
-    app_menu.addItem(&system_item(mtm, "Quit Boar Note", sel!(terminate:), "q"));
+    app_menu.addItem(&system_item(mtm, "Hide Boar", sel!(hide:), "h"));
+    app_menu.addItem(&system_item(mtm, "Quit Boar", sel!(terminate:), "q"));
     main.addItem(&app_item);
 
     // File.

@@ -455,6 +455,8 @@ pub enum SyncProvider {
     #[default]
     Dropbox,
     S3,
+    #[serde(rename = "icloud")]
+    ICloud,
 }
 
 impl SyncProvider {
@@ -462,6 +464,7 @@ impl SyncProvider {
         match self {
             Self::Dropbox => "Dropbox",
             Self::S3 => "S3-compatible storage",
+            Self::ICloud => "iCloud",
         }
     }
 }
@@ -472,6 +475,8 @@ pub struct SyncSettings {
     pub provider: SyncProvider,
     #[serde(default)]
     pub dropbox_folder: Option<String>,
+    #[serde(default)]
+    pub(crate) icloud_location: Option<crate::icloud::Location>,
     #[serde(default)]
     pub s3: crate::s3::Settings,
     #[serde(default)]
@@ -500,6 +505,7 @@ impl Default for SyncSettings {
         Self {
             provider: SyncProvider::default(),
             dropbox_folder: None,
+            icloud_location: None,
             s3: crate::s3::Settings::default(),
             account: String::new(),
             connected: false,
@@ -511,8 +517,27 @@ impl Default for SyncSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarFilter {
+    Today,
+    ThisWeek,
+    ThisMonth,
+    ThisYear,
+    Untagged,
+    Todo,
+    Locked,
+    Pinned,
+}
+
+fn default_sidebar_filters() -> BTreeSet<SidebarFilter> {
+    [SidebarFilter::Today, SidebarFilter::ThisWeek, SidebarFilter::Locked, SidebarFilter::Pinned].into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default = "default_sidebar_filters")]
+    pub sidebar_filters: BTreeSet<SidebarFilter>,
     #[serde(default = "default_light_theme")]
     pub theme_light: String,
     #[serde(default = "default_dark_theme")]
@@ -566,10 +591,10 @@ pub struct Settings {
 }
 
 fn default_light_theme() -> String {
-    "Graphite".to_string()
+    "Moss".to_string()
 }
 fn default_dark_theme() -> String {
-    "Graphite Dark".to_string()
+    "Moss Dark".to_string()
 }
 fn default_font() -> String {
     "System".to_string()
@@ -598,6 +623,7 @@ fn default_autosave() -> u64 {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            sidebar_filters: default_sidebar_filters(),
             theme_light: default_light_theme(),
             theme_dark: default_dark_theme(),
             active_theme: None,
@@ -651,9 +677,9 @@ impl Settings {
         if self.themes().any(|theme| theme.name.eq_ignore_ascii_case(name)) {
             name
         } else if system_dark {
-            "Graphite Dark"
+            "Moss Dark"
         } else {
-            "Graphite"
+            "Moss"
         }
     }
 
@@ -1420,7 +1446,7 @@ mod tests {
     #[test]
     fn custom_themes_copy_the_active_palette_and_survive_serialization() {
         let mut settings = Settings::default();
-        settings.select_theme("Graphite Dark");
+        settings.select_theme("Moss Dark");
         let original = settings.palette(false);
         let first = settings.duplicate_theme(&original);
         assert_eq!(first, "Custom 1");
@@ -1454,38 +1480,38 @@ mod tests {
     #[test]
     fn renaming_moving_and_deleting_a_custom_theme_updates_selection() {
         let mut settings = Settings::default();
-        let name = settings.duplicate_theme(&crate::theme::by_name("Graphite"));
-        assert!(settings.update_custom_theme(&name, " graphite DARK ", false).is_err());
+        let name = settings.duplicate_theme(&crate::theme::by_name("Moss"));
+        assert!(settings.update_custom_theme(&name, " moss DARK ", false).is_err());
         assert!(settings.update_custom_theme(&name, " ", false).is_err());
         settings.update_custom_theme(&name, "Reading paper", false).unwrap();
         assert_eq!(settings.theme_light, "Reading paper");
         assert_eq!(settings.active_theme.as_deref(), Some("Reading paper"));
 
         settings.update_custom_theme("Reading paper", "Night reading", true).unwrap();
-        assert_eq!(settings.theme_light, "Graphite");
+        assert_eq!(settings.theme_light, "Moss");
         assert_eq!(settings.theme_dark, "Night reading");
         assert_eq!(settings.palette(false).name, "Night reading");
         assert!(settings.palette(false).dark);
-        assert!(!settings.delete_custom_theme("Graphite"));
+        assert!(!settings.delete_custom_theme("Moss"));
         assert!(settings.delete_custom_theme("Night reading"));
-        assert_eq!(settings.theme_dark, "Graphite Dark");
-        assert_eq!(settings.palette(false).name, "Graphite Dark");
+        assert_eq!(settings.theme_dark, "Moss Dark");
+        assert_eq!(settings.palette(false).name, "Moss Dark");
     }
 
     #[test]
-    fn unavailable_theme_uses_the_graphite_palette_for_the_system_appearance() {
+    fn unavailable_theme_uses_the_moss_palette_for_the_system_appearance() {
         let mut settings = Settings::default();
         settings.follow_system = false;
         settings.active_theme = Some("Unavailable".into());
-        assert_eq!(settings.theme_name(false), "Graphite");
-        assert_eq!(settings.theme_name(true), "Graphite Dark");
+        assert_eq!(settings.theme_name(false), "Moss");
+        assert_eq!(settings.theme_name(true), "Moss Dark");
     }
 
     #[test]
     fn a_manual_dark_choice_is_used_without_following_the_system() {
         let mut settings = Settings::default();
-        assert_eq!(settings.theme_name(false), "Graphite");
-        assert_eq!(settings.theme_name(true), "Graphite Dark");
+        assert_eq!(settings.theme_name(false), "Moss");
+        assert_eq!(settings.theme_name(true), "Moss Dark");
         assert_eq!((settings.font_size, settings.line_height), (13.0, 1.7));
         settings.select_theme("One Dark");
         assert_eq!(settings.theme_name(false), "One Dark");

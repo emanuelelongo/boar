@@ -24,3 +24,5 @@ char * _Nullable boarnote_cloud_request(
     void (* _Nonnull sink)(void * _Nonnull, const uint8_t * _Nonnull, size_t),
     void * _Nonnull context
 );
+
+#import "../../apple/CloudWorkspace.h"

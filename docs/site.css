@@ -45,6 +45,10 @@ p, figcaption { color: var(--muted); }
 figure { margin: 0; }
 figure img { display: block; width: 100%; height: auto; border: 1px solid var(--rule); border-radius: .65rem; }
 figcaption { margin-top: .5rem; font-size: .9rem; }
+.downloads { padding-block: 2rem; border-bottom: 1px solid var(--rule); }
+.downloads dl { display: grid; grid-template-columns: max-content 1fr; gap: .55rem 1.4rem; }
+.downloads dt { font-weight: 650; }
+.downloads dd { margin: 0; }
 .details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13rem, 18rem); align-items: center; gap: clamp(1.6rem, 6vw, 6rem); padding-block: 3.5rem; }
 .details p { max-width: 38rem; margin-block: .6rem 1.65rem; }
 .mobile { width: min(100%, 18rem); }
@@ -52,6 +56,8 @@ figcaption { margin-top: .5rem; font-size: .9rem; }
 .policy { max-width: 44rem; padding-block: 3.5rem; }
 .policy h2 { margin-top: 1.5rem; }
 @media (max-width: 42rem) {
+  .downloads dl { grid-template-columns: 1fr; gap: .1rem; }
+  .downloads dd:not(:last-child) { margin-bottom: .65rem; }
   .details { grid-template-columns: 1fr; }
   .mobile { justify-self: center; }
 }

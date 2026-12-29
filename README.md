@@ -1,6 +1,6 @@
 # Boar Note
 
-A local-first Markdown notebook for macOS, Windows, Linux, iPhone and iPad. Write in a live Markdown editor, organize notes with tags and workspaces, and optionally sync through your own Dropbox account or S3-compatible bucket.
+A local-first Markdown notebook for macOS, Windows, Linux, iPhone and iPad. Write in a live Markdown editor, organize notes with tags and workspaces, and optionally sync through iCloud on Apple devices, Dropbox, or an S3-compatible bucket.
 
 [Website](https://boar.0x7f.it/) · [Desktop releases](https://github.com/emanuelelongo/boar/releases) · [iOS and TestFlight](ios/README.md#testflight)
 
@@ -18,8 +18,8 @@ A local-first Markdown notebook for macOS, Windows, Linux, iPhone and iPad. Writ
 ## Downloads
 
 GitHub Releases provides packages for Apple Silicon and Intel Macs, Windows
-x64 and Linux x64. The macOS bundles have ad hoc signatures for the automated
-builds. The iOS release artifacts are for simulators and development;
+x64 and Linux x64. Published macOS bundles are signed with Developer ID and
+notarized by Apple. The iOS release artifacts are for simulators and development;
 TestFlight uses Apple's signed distribution flow.
 
 Boar Note stores its library at `~/Library/Application Support/app.Boar.Boar` on macOS.
@@ -40,7 +40,7 @@ subfolder of its data directory. On macOS that is
 the panic message, source location, and backtrace. Review the report before
 sharing it, since panic messages and backtraces can include local paths.
 
-The window is a three-pane notebook: the library (Notes, Untagged, Todo, Today, Locked, Pinned, Trash) and tags on the left, the note list in the middle with prose previews and relative dates, and a Markdown page on the right. Archive is in the View menu and each note's menu. On macOS, Boar Note uses the system menu bar. On Windows, the menu bar is inside the window. On Linux, press and release **Alt** on its own or press **F10** to show the menu bar. Press **Esc** to hide it. Note bodies are stored as Markdown in Boar Note’s local library. **File → Backup Notes…** makes a portable JSON copy.
+The window is a three-pane notebook: workspaces, date filters, nested tags and Trash on the left, the note list in the middle with prose previews and relative dates, and a Markdown page on the right. Archive is in the View menu and each note's menu. On macOS, Boar Note uses the system menu bar. On Windows, the menu bar is inside the window. On Linux, press and release **Alt** on its own or press **F10** to show the menu bar. Press **Esc** to hide it. Note bodies are stored as Markdown in Boar Note’s local library. **File → Backup Notes…** makes a portable JSON copy.
 
 ## Note links
 
@@ -159,17 +159,18 @@ workspace has eligible attachments.
 
 ## Workspaces
 
-Use the workspace selector beside the cloud icon to switch libraries. Each
-workspace has its own notes, attachments, and cloud connection. Default
-contains the Welcome Note and stays available on every device. Editor and
-theme preferences apply across workspaces. The cloud icon opens sync settings
-for the active workspace.
+Select a workspace in the sidebar to switch libraries. Its filters and tags appear beneath it. Choose which filters to show in
+**Settings → Sidebar**. Each workspace has its own notes, attachments, and cloud connection.
+Default contains the Welcome Note and stays available on every device. Editor
+and theme preferences apply across workspaces. Open Settings with the gear to manage
+workspaces and synchronization.
 
 To open a workspace on another device, choose **Open from Cloud…** in
-**Settings → Workspaces**, connect to its Dropbox account or S3 bucket and
-prefix, and select the workspace by name. Linked workspaces synchronize
+**Settings → Workspaces**, choose its cloud provider and select the workspace
+by name. Linked workspaces synchronize
 periodically while Boar Note is open, including when another workspace is
-selected. Drag past the top of the note list to run a manual sync. A workspace\nappears in the cloud list after its first successful sync with this version.
+selected. Drag past the top of the note list to run a manual sync. A workspace
+appears in the cloud list after its first successful sync.
 
 
 ## Cloud sync
@@ -180,6 +181,12 @@ default. With **Full Dropbox**, enter the path of an existing shared folder
 with edit access. Boar Note keeps its files in a `BoarNote` subfolder. To join,
 accept the Dropbox share and use **Workspaces → Open from Cloud** with the
 folder path as it appears in your Dropbox account.
+
+On macOS, iPhone, and iPad, choose **iCloud** to sync with the Apple Account
+already signed in on the device. In the workspace's sync settings, choose
+**Share workspace…** to privately invite collaborators with editing access.
+Recipients can open the invitation directly or paste it into **Workspaces →
+Open from Cloud…** after selecting iCloud.
 
 Select a workspace in **Settings → Workspaces**, then choose **Export workspace**
 to save its notes, attachments, and deletion records as a ZIP. **Import workspace** creates a
@@ -262,11 +269,42 @@ On Linux, run `task install:linux` to build and
 install Boar Note for your user account. The executable goes in `~/.local/bin/boar`
 and the app appears in your desktop's application launcher.
 
+Run **Release builds** manually for test artifacts. Its macOS archives are
+ad hoc signed. For a public release, push a version tag such as `v1.1.0`.
+The tag workflow signs both macOS bundles with Developer ID, notarizes them
+and attaches the tickets. It then publishes all six archives and
+`SHA256SUMS.txt` together. A tag such as `v1.1.0-rc.1` publishes a prerelease.
+Use a draft GitHub Release for curated release notes. The workflow preserves
+draft notes and generates notes when it creates a release.
+
+Configure these repository secrets before pushing a release tag.
+
+- `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD` hold the base64-encoded
+  password-protected Developer ID Application identity and its export password.
+- `MACOS_PROVISION_PROFILE` holds the base64-encoded Developer ID profile for
+  `app.Boar.Boar`, matched to the certificate and the Boar Note CloudKit container.
+- `APPLE_ACCOUNT`, `APPLE_TEAM_ID`, and `APPLE_NOTARY_PASSWORD` hold the Apple
+  Account, developer team ID, and app-specific password for notarization.
+
+For local notarization, use the same script with a Developer ID identity, the
+Boar Note provisioning profile, and a `notarytool` Keychain profile.
+
+```sh
+BOAR_DEVELOPER_ID='Developer ID Application: NAME (TEAM)' \
+BOAR_NOTARY_PROFILE='profile-name' \
+BOAR_MAC_ICLOUD_PROFILE='/path/to/Boar.provisionprofile' \
+  scripts/notarize-macos.sh "$PWD/downloaded" "$PWD/release"
+```
+
 On macOS, `task package:macos` builds and verifies the signed bundle at
 `build/macos/Boar Note.app`. Packaging uses Xcode 26 or later to compile the Dock icon.
 Set `BOARNOTE_MAC_SIGN_IDENTITY` in `.env` to a
 local code-signing identity. Use the same identity across builds so macOS can
 recognize the app when it accesses saved cloud credentials.
+Set `BOAR_MAC_ICLOUD_PROFILE` to a Developer ID provisioning profile for
+`app.Boar.Boar` with CloudKit and container `iCloud.app.boarnote` to enable
+iCloud in the packaged app. Before distributing an iCloud-enabled release,
+deploy Boar Note's CloudKit schema from Development to Production in CloudKit Console.
 `task desktop:screenshot -- --view code` captures the
 sample code view in `shots/boarnote.png`.
 Set `BOARNOTE_SYNC_TIMING=1` in the app launch environment to log the timing of each sync phase.
@@ -280,7 +318,7 @@ cargo run -- --screenshot /tmp/boarnote.png   # draw, save a picture, exit witho
 
 ## iOS
 
-A native iPhone and iPad companion lives in [`ios/`](ios/README.md), with SwiftUI navigation, a UIKit Markdown editor, local storage and Dropbox or S3 synchronization compatible with the desktop library.
+A native iPhone and iPad companion lives in [`ios/`](ios/README.md), with SwiftUI navigation, a UIKit Markdown editor, local storage and iCloud, Dropbox, or S3 synchronization compatible with the desktop library.
 
 Run `task ios:sim:run` to build and open it in the simulator, or `task ios:xcode` for Xcode. Use `task ios:test` for model and backup checks and `task ios:sim:test` for simulator interaction tests. Device builds require selecting your Apple development team in Xcode.
 

@@ -1,4 +1,5 @@
 import Foundation
+import CloudKit
 import AuthenticationServices
 import CryptoKit
 import Security
@@ -12,6 +13,7 @@ private struct RemoteDeletion: Codable { var version = 1; var id: String; var mo
 enum CloudProvider: String, CaseIterable, Identifiable {
     case dropbox = "Dropbox"
     case s3 = "S3-compatible storage"
+    case iCloud = "iCloud"
     var id: Self { self }
 }
 
@@ -28,6 +30,18 @@ struct S3Keys: Codable, Sendable {
     var secret = ""
 }
 
+private struct ICloudLocation: Codable, Sendable {
+    let workspace: String
+    let owner: String
+}
+
+private struct ICloudEntry: Decodable {
+    let id: String
+    let name: String
+    let workspace: String
+    let owner: String
+}
+
 private struct CloudCredentials: Codable, Sendable {
     let provider: String
     var access: String? = nil
@@ -35,11 +49,22 @@ private struct CloudCredentials: Codable, Sendable {
     var dropboxFolder: String? = nil
     var settings: S3Settings? = nil
     var keys: S3Keys? = nil
+    var iCloudAccount: String? = nil
+    var iCloudLocation: ICloudLocation? = nil
+
+    var cloudProvider: CloudProvider {
+        switch provider {
+        case "s3": .s3
+        case "icloud": .iCloud
+        default: .dropbox
+        }
+    }
 }
 
 struct CloudWorkspaceCatalog {
     let entries: [Workspace]
     fileprivate let credentials: CloudCredentials
+    fileprivate var iCloudLocations: [String: ICloudLocation] = [:]
 }
 
 private struct CloudRequest: Encodable, Sendable {
@@ -73,6 +98,7 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
     private var folders: (notes: String, tombstones: String, assets: String)?
     private let appKey = "59qh3xe6m24i4i0"
     var dropboxFolder: String? { saved?.dropboxFolder }
+    var canManageICloudShare: Bool { connected && provider == .iCloud && (saved?.iCloudLocation?.owner.isEmpty ?? true) }
     private let service: String
     private let workspaceID: String
     private var lastSyncKey: String { "workspace.\(workspaceID).lastSync" }
@@ -98,7 +124,7 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
         if status == errSecSuccess,
            let data = item as? Data, let credentials = try? JSONDecoder().decode(CloudCredentials.self, from: data) {
             saved = credentials
-            provider = credentials.provider == "s3" ? .s3 : .dropbox
+            provider = credentials.cloudProvider
             connected = true
             hasSyncError = false
             message = ""
@@ -128,6 +154,10 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
         case .s3:
             credentials = CloudCredentials(provider: "s3", settings: s3, keys: keys)
             _ = try await cloud("check", credentials, name: workspaceID == Workspace.defaultID ? "" : workspaceID)
+        case .iCloud:
+            let account = String(decoding: try await iCloud("account"), as: UTF8.self)
+            credentials = CloudCredentials(provider: "icloud", iCloudAccount: account,
+                iCloudLocation: ICloudLocation(workspace: workspaceID, owner: ""))
         }
         try persist(credentials)
     }
@@ -143,13 +173,14 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
             throw CloudFailure(message: "Could not save your cloud credentials in Keychain.")
         }
         saved = credentials
-        provider = credentials.provider == "s3" ? .s3 : .dropbox
+        provider = credentials.cloudProvider
         connected = true
         hasSyncError = false
         message = ""
     }
 
-    func discover(_ provider: CloudProvider, s3: S3Settings, keys: S3Keys, dropboxFolder: String? = nil) async throws -> CloudWorkspaceCatalog {
+    func discover(_ provider: CloudProvider, s3: S3Settings, keys: S3Keys, dropboxFolder: String? = nil,
+                  invitation: String = "") async throws -> CloudWorkspaceCatalog {
         let saved: CloudCredentials
         let live: CloudCredentials
         switch provider {
@@ -160,6 +191,22 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
         case .s3:
             saved = CloudCredentials(provider: "s3", settings: s3, keys: keys)
             live = saved
+        case .iCloud:
+            let account = String(decoding: try await iCloud("account"), as: UTF8.self)
+            let invitation = invitation.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !invitation.isEmpty { _ = try await iCloud("accept", account: account, name: invitation) }
+            let bytes = try await iCloud("catalog", account: account)
+            let found = try JSONDecoder().decode([ICloudEntry].self, from: bytes)
+            var locations: [String: ICloudLocation] = [:]
+            var entries: [Workspace] = []
+            for entry in found where Workspace.validID(entry.id) && Workspace.validID(entry.workspace) {
+                guard locations[entry.id] == nil, !entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                locations[entry.id] = ICloudLocation(workspace: entry.workspace, owner: entry.owner)
+                entries.append(Workspace(id: entry.id, name: entry.name))
+            }
+            entries.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return CloudWorkspaceCatalog(entries: entries,
+                credentials: CloudCredentials(provider: "icloud", iCloudAccount: account), iCloudLocations: locations)
         }
         let root = try await catalogRoot(live)
         let action = provider == .dropbox ? "list_optional" : "list"
@@ -185,7 +232,43 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
         if catalog.credentials.provider == "s3" {
             _ = try await cloud("check", catalog.credentials, name: workspaceID == Workspace.defaultID ? "" : workspaceID)
         }
-        try persist(catalog.credentials)
+        var credentials = catalog.credentials
+        if credentials.provider == "icloud" {
+            guard let location = catalog.iCloudLocations[workspaceID] else {
+                throw CloudFailure(message: "This iCloud workspace is unavailable.")
+            }
+            credentials.iCloudLocation = location
+            _ = try await cloud("prepare", credentials)
+        }
+        try persist(credentials)
+    }
+
+    func share(_ workspace: Workspace) async throws -> CKShare {
+        guard canManageICloudShare, let account = saved?.iCloudAccount, lastSync != nil else {
+            throw CloudFailure(message: "Sync this iCloud workspace before sharing it.")
+        }
+        busy = true
+        defer { busy = false }
+        let remoteWorkspace = saved?.iCloudLocation?.workspace ?? workspace.id
+        return try await withCheckedThrowingContinuation { continuation in
+            BoarCloudShare(account, remoteWorkspace, workspace.name) { share, error in
+                if let share { continuation.resume(returning: share) }
+                else { continuation.resume(throwing: error ?? CloudFailure(message: "Could not open iCloud sharing.")) }
+            }
+        }
+    }
+
+    private func iCloud(_ action: String, account: String = "", location: ICloudLocation? = nil, folder: String = "",
+                        name: String = "", existing: String? = nil, bytes: Data = Data()) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            BoarCloudRequest([
+                "action": action, "account": account, "workspace": location?.workspace ?? "", "owner": location?.owner ?? "",
+                "folder": folder, "name": name, "existing": existing ?? ""
+            ], bytes) { data, error in
+                if let data { continuation.resume(returning: data) }
+                else { continuation.resume(throwing: error ?? CloudFailure(message: "The iCloud request ended unexpectedly.")) }
+            }
+        }
     }
 
     private func catalogRoot(_ credentials: CloudCredentials) async throws -> String {
@@ -283,6 +366,13 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
 
     private nonisolated func cloud(_ action: String, _ credentials: CloudCredentials, folder: String = "",
                        name: String = "", existing: String? = nil, bytes: Data = Data()) async throws -> Data {
+        if credentials.provider == "icloud" {
+            guard let account = credentials.iCloudAccount, let location = credentials.iCloudLocation else {
+                throw CloudFailure(message: "Reconnect this workspace to iCloud.")
+            }
+            return try await iCloud(action, account: account, location: location, folder: folder,
+                                    name: name, existing: existing, bytes: bytes)
+        }
         let request = CloudRequest(credentials: credentials, action: action, folder: folder, name: name, existing: existing)
         return try await Task.detached {
             let input = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
@@ -366,7 +456,10 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
             String(decoding: try await cloud("folder", credentials, folder: parent, name: name), as: UTF8.self)
         }
         let notesFolder: String, deletedFolder: String, assetsFolder: String
-        if let folders {
+        if credentials.provider == "icloud" {
+            _ = try await cloud("prepare", credentials)
+            (notesFolder, deletedFolder, assetsFolder) = ("notes", "tombstones", "assets")
+        } else if let folders {
             (notesFolder, deletedFolder, assetsFolder) = folders
         } else {
             var root = try await folder("BoarNote", credentials.dropboxFolder ?? "")
@@ -479,19 +572,58 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
             metadataCache[revision] = data
         }
         if !publishedWorkspace {
-            let root = try await catalogRoot(credentials)
-            if credentials.provider == "dropbox" {
-                _ = try await folder("workspaces", "\(credentials.dropboxFolder ?? "")/BoarNote")
-            }
-            let name = workspace.id + ".workspace.json"
-            let descriptors = try await list(root)
-            if !descriptors.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                try await upload(credentials, JSONEncoder().encode(workspace), name: name, folder: root, existing: nil)
+            if credentials.provider == "icloud" {
+                if credentials.iCloudLocation?.owner.isEmpty == true {
+                    _ = try await cloud("publish", credentials, name: workspace.name)
+                }
+            } else {
+                let root = try await catalogRoot(credentials)
+                if credentials.provider == "dropbox" {
+                    _ = try await folder("workspaces", "\(credentials.dropboxFolder ?? "")/BoarNote")
+                }
+                let name = workspace.id + ".workspace.json"
+                let descriptors = try await list(root)
+                if !descriptors.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    try await upload(credentials, JSONEncoder().encode(workspace), name: name, folder: root, existing: nil)
+                }
             }
             publishedWorkspace = true
         }
         timing("note uploads")
         return merged
+    }
+}
+
+@Observable @MainActor
+final class ICloudInvitation {
+    static let shared = ICloudInvitation()
+    var result: Result<Void, Error>?
+
+    func accept(_ metadata: CKShare.Metadata) {
+        BoarCloudAccept(metadata) { _, error in
+            Task { @MainActor in
+                self.result = error.map { .failure($0) } ?? .success(())
+            }
+        }
+    }
+}
+
+final class ICloudAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = ICloudSceneDelegate.self
+        return config
+    }
+}
+
+final class ICloudSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        if let metadata = options.cloudKitShareMetadata { ICloudInvitation.shared.accept(metadata) }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
+        ICloudInvitation.shared.accept(metadata)
     }
 }
 

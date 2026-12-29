@@ -77,6 +77,14 @@ struct LibraryView: View {
             workspaces.followNoteLink(url)
         }
         .background(palette.paper.ignoresSafeArea())
+        .onChange(of: ICloudInvitation.shared.result != nil, initial: true) { _, ready in
+            guard ready, let result = ICloudInvitation.shared.result else { return }
+            ICloudInvitation.shared.result = nil
+            switch result {
+            case .success: settings = .openCloud
+            case .failure(let error): store.errorMessage = error.localizedDescription
+            }
+        }
         .sheet(item: $settings) { page in SettingsView(initialPage: page, store: store, restoreWelcome: restoreWelcome) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .html, .zip, UTType(filenameExtension: "md") ?? .plainText], allowsMultipleSelection: true) { result in
             switch result { case .success(let urls): store.importFiles(urls); case .failure(let error): store.errorMessage = error.localizedDescription }
@@ -136,8 +144,7 @@ struct LibraryView: View {
         withAnimation(.easeInOut(duration: 0.22)) { sidebarOpen = false }
     }
     private var sidebar: some View {
-        SidebarView(store: store, select: select, settings: { settings = .general },
-                    syncSettings: { settings = .sync }, manageWorkspaces: { settings = .workspaces }, backup: {
+        SidebarView(store: store, select: select, settings: { settings = .general }, backup: {
             do { backup = try BackupDocument(library: store.library, directory: store.directory); exporting = true }
             catch { store.errorMessage = error.localizedDescription }
         }, importing: { importing = true }, restoreWelcome: { confirmWelcome = true })
@@ -158,7 +165,7 @@ struct LibraryView: View {
                     if !wide { RoundButton(symbol: "line.3.horizontal", label: "Show sidebar") { withAnimation { sidebarOpen = true } } }
                     Spacer()
                     Menu {
-                        ForEach([NoteCollection.notes, .untagged, .todo, .today, .locked, .pinned, .archive, .trash], id: \.self) { item in
+                        ForEach([NoteCollection.notes, .untagged, .todo] + NoteCollection.dateFilters + [.locked, .pinned, .archive, .trash], id: \.self) { item in
                             Button(item.title, systemImage: item.symbol) { select(item) }
                         }
                         if store.collection == .trash {
@@ -374,19 +381,58 @@ struct SidebarView: View {
     @Bindable var store: LibraryStore
     let select: (NoteCollection) -> Void
     let settings: () -> Void
-    let syncSettings: () -> Void
-    let manageWorkspaces: () -> Void
     let backup: () -> Void
     let importing: () -> Void
     let restoreWelcome: () -> Void
-    @State private var choosingWorkspace = false
-    @State private var notesExpanded = true
+    @State private var workspaceExpanded = true
     @State private var collapsed: Set<String> = []
     @AppStorage("tagOrder") private var tagOrder = "ascending"
+    @AppStorage("sidebarFilters") private var sidebarFilters = SidebarFilter.defaults
     private var tags: [String] { tagOrder == "descending" ? store.tags.reversed() : store.tags }
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 3) {
+                    ForEach(workspaces.entries) { workspace in
+                        workspaceRow(workspace)
+                        if workspace.id == store.workspace.id && workspaceExpanded {
+                            let shown = sidebarFilters.split(separator: ",")
+                            ForEach(SidebarFilter.allCases.filter { shown.contains(Substring($0.rawValue)) }, id: \.self) { filter in
+                                row(filter.collection).padding(.leading, 16)
+                            }
+                            Text("Tags").font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.leading, 28).padding(.top, 10)
+                                .accessibilityAddTraits(.isHeader)
+                            if tags.isEmpty {
+                                Text("No tags yet").font(.footnote)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.leading, 28).padding(.vertical, 6)
+                            }
+                            ForEach(tags.filter(visible), id: \.self) { tag in
+                                HStack(spacing: 0) {
+                                    row(.tag(tag), label: tag.split(separator: "/").last.map(String.init))
+                                    if store.tags.contains(where: { $0.hasPrefix(tag + "/") }) {
+                                        Button { withAnimation { if !collapsed.insert(tag).inserted { collapsed.remove(tag) } } } label: {
+                                            Image(systemName: collapsed.contains(tag) ? "chevron.right" : "chevron.down")
+                                                .font(.caption).frame(width: 44, height: 44)
+                                        }.accessibilityLabel("Toggle \(tag)")
+                                    }
+                                }.padding(.leading, CGFloat(tag.filter { $0 == "/" }.count + 1) * 16)
+                            }
+                        }
+                    }
+                    row(.trash).padding(.top, 7)
+                }.foregroundStyle(palette.sidebarText).padding(.horizontal, 14).padding(.vertical, 12)
+            }
+            Rectangle().fill(palette.sidebarText.opacity(0.18)).frame(height: 1)
+                .padding(.horizontal, 14).accessibilityHidden(true)
             HStack {
+                Button { select(.archive) } label: {
+                    Label("Archive", systemImage: "archivebox")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                Spacer()
                 Menu {
                     Button("Settings", systemImage: "gearshape") { settings() }
                     Button("Backup all notes", systemImage: "square.and.arrow.up") { backup() }
@@ -396,120 +442,54 @@ struct SidebarView: View {
                     Picker("Tags list sorting", selection: $tagOrder) { Text("A to Z").tag("ascending"); Text("Z to A").tag("descending") }
                     Button("Expand all tags", systemImage: "list.bullet.indent") { collapsed = [] }
                     Button("Collapse all tags", systemImage: "list.bullet") { collapsed = Set(store.tags) }
-                } label: { Image(systemName: "ellipsis").font(.title3).frame(width: 44, height: 44).background(palette.sidebarText.opacity(0.12), in: Circle()) }
-                .accessibilityLabel("Library options")
-                Spacer()
-                Button { choosingWorkspace = true } label: {
-                    Image(systemName: "square.stack").font(.title3)
-                        .frame(width: 44, height: 44).background(palette.sidebarText.opacity(0.12), in: Circle())
-                }.accessibilityLabel("Workspace: " + store.workspace.name).accessibilityIdentifier("workspace-selector")
-                    .popover(isPresented: $choosingWorkspace, arrowEdge: .top) {
-                        workspacePicker
-                            .presentationBackground(palette.paper)
-                            .presentationCompactAdaptation(.popover)
-                    }
-                Button { syncSettings() } label: {
-                    Image(systemName: store.drive.hasSyncError ? "exclamationmark.icloud" : store.drive.connected ? "icloud" : "icloud.slash").font(.title3)
-                        .frame(width: 44, height: 44).background(palette.sidebarText.opacity(0.12), in: Circle())
-                }.accessibilityLabel(store.drive.hasSyncError ? "Synchronization error. Open synchronization settings" : "Synchronization settings")
-                    .accessibilityIdentifier("workspace-sync")
-            }.foregroundStyle(palette.sidebarText).padding(.horizontal, 20).padding(.top, 12)
-            Text(store.workspace.name).font(.caption.weight(.semibold))
-                .foregroundStyle(palette.sidebarText).lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22)
-            ScrollView {
-                VStack(spacing: 3) {
-                    HStack(spacing: 0) {
-                        row(.notes)
-                        Button { withAnimation { notesExpanded.toggle() } } label: {
-                            Image(systemName: notesExpanded ? "chevron.down" : "chevron.right").font(.caption.weight(.semibold)).padding(14)
-                        }.accessibilityLabel(notesExpanded ? "Collapse Notes" : "Expand Notes")
-                    }.foregroundStyle(palette.sidebarText).background(store.collection == .notes ? palette.accent.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 11))
-                    if notesExpanded { ForEach([NoteCollection.untagged, .todo, .today, .locked, .pinned], id: \.self) { row($0).padding(.leading, 22) } }
-                    row(.trash).padding(.top, 7)
-                    VStack(spacing: 3) {
-                        ForEach(tags.filter(visible), id: \.self) { tag in
-                            HStack(spacing: 0) {
-                                row(.tag(tag), label: tag.split(separator: "/").last.map(String.init))
-                                if store.tags.contains(where: { $0.hasPrefix(tag+"/") }) {
-                                    Button { withAnimation { if !collapsed.insert(tag).inserted { collapsed.remove(tag) } } } label: {
-                                        Image(systemName: collapsed.contains(tag) ? "chevron.right" : "chevron.down").font(.caption).padding(10)
-                                    }.accessibilityLabel("Toggle \(tag)")
-                                }
-                            }.padding(.leading, CGFloat(tag.filter { $0 == "/" }.count)*16)
-                        }
-                    }.padding(.top, 18)
-                }.padding(.horizontal, 14)
-            }
-            HStack {
-                Button("Archive", systemImage: "archivebox") { select(.archive) }.font(.subheadline)
-                Spacer()
-                RoundButton(symbol: "slider.horizontal.3", label: "Settings", size: 52, action: settings)
-            }.foregroundStyle(palette.sidebarText).padding(20)
+                } label: {
+                    Label("Settings", systemImage: "gearshape")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                } primaryAction: {
+                    settings()
+                }
+                .accessibilityLabel("Settings")
+            }.font(.subheadline).foregroundStyle(palette.sidebarText)
+                .padding(.horizontal, 20).padding(.vertical, 8)
         }.frame(maxHeight: .infinity).background(palette.sidebar)
     }
 
-    private var workspacePicker: some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .vertical) {
-                workspaceRows.fixedSize(horizontal: false, vertical: true)
-                ScrollView { workspaceRows }
-            }
-            .frame(maxHeight: 300)
-            Divider().padding(.horizontal, 16)
+    private func workspaceRow(_ workspace: Workspace) -> some View {
+        let active = workspace.id == store.workspace.id
+        return HStack(spacing: 0) {
             Button {
-                choosingWorkspace = false
-                manageWorkspaces()
-            } label: {
-                workspaceRow("Manage workspaces…", symbol: "gearshape")
-            }.buttonStyle(.plain)
-        }
-        .padding(.vertical, 6)
-        .frame(width: 250)
-        .foregroundStyle(palette.text)
-    }
-
-    private var workspaceRows: some View {
-        VStack(spacing: 0) {
-            ForEach(workspaces.entries) { workspace in
-                let selected = workspace.id == store.workspace.id
-                Button {
-                    choosingWorkspace = false
+                if active { select(.notes) }
+                else {
                     do { try workspaces.open(workspace) }
                     catch { store.errorMessage = error.localizedDescription }
-                } label: {
-                    workspaceRow(workspace.name, symbol: selected ? "checkmark" : nil)
+                }
+            } label: {
+                Label(workspace.name, systemImage: "square.stack")
+                    .font(.body).lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 12)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("workspace-" + workspace.id)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            if active {
+                Button { withAnimation { workspaceExpanded.toggle() } } label: {
+                    Image(systemName: workspaceExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold)).frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityLabel(workspaceExpanded ? "Collapse workspace" : "Expand workspace")
             }
         }
+        .background(active && store.collection == .notes ? palette.accent.opacity(0.22) : .clear,
+                    in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func workspaceRow(_ title: String, symbol: String?) -> some View {
-        HStack(spacing: 12) {
-            Text(title)
-            Spacer(minLength: 0)
-            Color.clear.frame(width: 20, height: 20)
-                .overlay {
-                    if let symbol {
-                        Image(systemName: symbol)
-                            .foregroundStyle(symbol == "checkmark" ? palette.accent : palette.muted)
-                    }
-                }
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-    }
     private func row(_ collection: NoteCollection, label: String? = nil) -> some View {
         Button { select(collection) } label: {
             Label(label ?? collection.title, systemImage: collection.symbol)
                 .font(.body).frame(maxWidth: .infinity, minHeight: 42, alignment: .leading).padding(.horizontal, 12)
                 .foregroundStyle(palette.sidebarText)
-                .background(store.collection == collection && collection != .notes ? palette.accent.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .background(store.collection == collection ? palette.accent.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 10))
         }.buttonStyle(.plain).accessibilityIdentifier("collection-" + collection.title)
     }
     private func visible(_ tag: String) -> Bool {

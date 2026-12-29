@@ -21,6 +21,15 @@ package_id=$(cargo pkgid --locked)
 version=${package_id##*@}
 plutil -insert CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "$version" "$app/Contents/Info.plist"
-codesign --force --sign "${BOARNOTE_MAC_SIGN_IDENTITY:--}" "$app"
+if [ -n "${BOAR_MAC_ICLOUD_PROFILE:-}" ]; then
+    work_dir=$(mktemp -d)
+    trap 'rm -rf -- "$work_dir"' EXIT
+    python3 scripts/macos-icloud-profile.py "$BOAR_MAC_ICLOUD_PROFILE" "$BOARNOTE_MAC_SIGN_IDENTITY" "$app" "$work_dir/entitlements.plist"
+    cp "$BOAR_MAC_ICLOUD_PROFILE" "$app/Contents/embedded.provisionprofile"
+    codesign --force --options runtime --timestamp --entitlements "$work_dir/entitlements.plist" --sign "$BOARNOTE_MAC_SIGN_IDENTITY" "$app"
+else
+    rm -f "$app/Contents/embedded.provisionprofile"
+    codesign --force --sign "${BOARNOTE_MAC_SIGN_IDENTITY:--}" "$app"
+fi
 codesign --verify --strict "$app"
 printf '%s\n' "$app"

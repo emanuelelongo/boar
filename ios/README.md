@@ -39,9 +39,9 @@ The signed build first initializes the device's developer disk image services, a
 
 ## Features
 
-- Welcome to Boar Note for iOS on first launch. Settings → Your library → Restore Welcome Note restores the iOS guide. The action is also in the sidebar’s options menu.
+- Welcome to Boar Note for iOS on first launch. Settings → Workspaces → Restore Welcome Note restores the iOS guide.
 - Note creation, editing, search, pinning, duplication, archive, read-only notes, trash, restore and permanent deletion.
-- Collapsible Notes group containing Untagged, Todo, Today, Locked and Pinned; Trash stays outside. Tags are derived from Markdown and form a collapsible hierarchy.
+- The active workspace shows Today, This Week, Locked, and Pinned above its tags by default. Choose which filters to show in **Settings → Sidebar**.
 - iPhone sidebar drawer and note navigation; side-by-side library, list and note on larger iPads.
 - Live Markdown editor with wiki and web links, clickable footnotes and tasks, callouts, editable tables, and offline LaTeX and Mermaid.
 - Tap in the note to place the caret and type while the rest of the document stays formatted. Settings → Editor controls which commands appear above the keyboard. Find in note uses the native find navigator.
@@ -58,15 +58,18 @@ Encrypted notes use the same password format on iOS and desktop. The app persist
 
 ## Workspaces
 
-The sidebar selector switches between local libraries. Use **Settings →
+Select a workspace in the sidebar to switch between local libraries. Use **Settings →
 Workspaces** to create a library or choose **Open from Cloud…** and select an existing one by name.
-The cloud opens synchronization settings for the current workspace.
+The gear opens Settings, where Workspace Sync configures the current workspace.
 Pull down from the top of its notes list to sync, including in an empty workspace.
 
 ## Synchronization
 
-Choose Dropbox or an S3-compatible bucket in Settings → Synchronization. Use
-the same account, shared Dropbox folder, or S3 bucket and prefix as on desktop.
+Choose iCloud, Dropbox, or an S3-compatible bucket in Settings → Workspace Sync.
+For iCloud, use the same Apple Account as on your other devices. Use **Share
+workspace…** to invite collaborators with editing access. To join, open the
+invitation or paste it under **Open from Cloud…** with iCloud selected.
+For Dropbox and S3, use the same account, shared folder, or bucket and prefix as on desktop.
 To use a shared folder, choose **Full Dropbox** and enter its path. Dropbox uses
 PKCE and the system authentication session. Register the iOS callback
 `db-59qh3xe6m24i4i0://2/token` on the Boar Note Dropbox app.

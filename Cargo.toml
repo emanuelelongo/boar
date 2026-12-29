@@ -73,3 +73,6 @@ opt-level = 2
 # https://github.com/rust-windowing/winit/pull/4749
 [patch.crates-io]
 winit = { git = "https://github.com/rust-windowing/winit", rev = "73c6976c3070f8c562ad644dbf123967f6df8da6" }
+
+[build-dependencies]
+cc = "1"

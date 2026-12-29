@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn toolbar_geometry_stays_fixed_when_text_buttons_are_hovered() {
-        for name in ["Graphite", "Graphite Dark"] {
+        for name in ["Moss", "Moss Dark"] {
             let palette = theme::by_name(name);
             for (width, labels) in [(640.0, &["H", "B"][..]), (360.0, &["Format"][..])] {
                 let ctx = egui::Context::default();

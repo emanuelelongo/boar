@@ -25,6 +25,23 @@ let workspaceLibrary = try LibraryCoding.decoder().decode(LibraryFile.self, from
 check(archiveMetadata.workspace == archivedWorkspace, "workspace backup preserves its identity")
 check(workspaceLibrary.notes == library.notes && workspaceLibrary.tagIcons == library.tagIcons, "workspace backup preserves its library")
 check(NoteCollection.tag("work").includes(library.notes[0]), "parent tag matches descendants")
+let calendar = Calendar(identifier: .gregorian)
+let january6 = calendar.date(from: DateComponents(year: 2026, month: 1, day: 6, hour: 12))!
+var recent = Note()
+recent.created = calendar.date(byAdding: .day, value: -6, to: january6)!
+recent.modified = calendar.date(byAdding: .day, value: -1, to: january6)!
+check(!NoteCollection.today.includes(recent, now: january6), "Today excludes other days")
+check(NoteCollection.thisWeek.includes(recent, now: january6), "Monday belongs to the same week")
+check(NoteCollection.thisMonth.includes(recent, now: january6), "January edits belong to the same month")
+recent.modified = calendar.date(byAdding: .day, value: -2, to: january6)!
+check(!NoteCollection.thisWeek.includes(recent, now: january6), "Sunday belongs to the previous week")
+check(NoteCollection.thisMonth.includes(recent, now: january6), "January edits can span multiple weeks")
+check(NoteCollection.thisYear.includes(recent, now: january6), "year filters include edits in the current year")
+recent.modified = recent.created
+check(!NoteCollection.thisYear.includes(recent, now: january6), "year filters exclude notes from December of the previous year")
+recent.modified = january6
+recent.archived = true
+check(!NoteCollection.thisMonth.includes(recent, now: january6), "date filters exclude archived notes")
 var deleted = LibraryFile(notes: [])
 deleted.deleted = [.init(id:"desktop-1", modified: Date(timeIntervalSince1970: 2_000_000_000))]
 let merged = LibraryCoding.merge(deleted, into: library)

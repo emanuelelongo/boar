@@ -1,6 +1,6 @@
 # Welcome to Boar Note for iOS
 
-Try editing the examples in this guide for iPhone and iPad. For a fresh copy, open **Settings → Your library → Restore Welcome Note**.
+Try editing the examples in this guide for iPhone and iPad. For a fresh copy, open **Settings → Workspaces → Restore Welcome Note**.
 
 ![Boar Note illustration](assets/boarnote-welcome.png)
 
@@ -12,7 +12,7 @@ Tap the note to place the cursor and start writing. Use the toolbar above the ke
 
 - Use the compose button to start a note and the magnifying glass to search your library. In a note, use **Find in note** from the **Note options** menu.
 - Type a tag such as #projects/boarnote to organize the note. Tap its parent in the sidebar to see notes filed under nested tags.
-- Use **Note options** to pin, archive or move a note to Trash. Open the sidebar to browse your tags and collections.
+- Use **Note options** to pin, archive or move a note to Trash. Open the sidebar to switch workspaces and browse their tags.
 - In **Settings → Appearance**, choose a theme or change the document text size.
 
 ## Format text
@@ -95,9 +95,9 @@ A footnote adds detail without interrupting the sentence.[^1] Tap either label t
 
 ## Protect, move and share notes
 
-- Use **Encrypt note…** in **Note options** to protect a note with a password.
-- Use the Share button to send a copy of the current note. In the sidebar menu, **Backup all notes** exports a ZIP with attachments, and **Import notes or backup** opens it.
-- Use the workspace selector beside the cloud to switch libraries. Manage them in **Settings → Workspaces**.
-- Tap the cloud to connect the current workspace to Dropbox or an S3-compatible bucket. Pull down at the top of the notes list or use **Sync now**.
+- Use **Lock note…** in **Note options** to protect a note with a password.
+- Use the Share button to send a copy of the current note. Touch and hold the gear in the sidebar. **Backup all notes** exports a ZIP with attachments, and **Import notes or backup** opens it.
+- Select a workspace in the sidebar to switch libraries. Its tags appear beneath it. Manage them in **Settings → Workspaces**.
+- Open **Settings → Workspace Sync** to connect the current workspace to iCloud, Dropbox, or an S3-compatible bucket. Pull down at the top of the notes list or use **Sync now**.
 
 [^1]: This is the footnote definition. Its label matches the reference in the text.

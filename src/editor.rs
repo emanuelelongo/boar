@@ -4858,7 +4858,7 @@ mod tests {
         for reading in [false, true] {
             let ctx = egui::Context::default();
             crate::app::install_fonts(&ctx);
-            let palette = crate::theme::by_name("Graphite");
+            let palette = crate::theme::by_name("Moss");
             let settings = Settings::default();
             let mut note = Note::new();
             note.body.clone_from(&source);
@@ -4918,7 +4918,7 @@ mod tests {
              | Control | [Inline control]({url}) |\n\n\
              [Paragraph link][keeper-sync]\n\n[keeper-sync]: {url}"
         );
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = Settings::default();
         let mut frame = |events| {
             let mut link = None;
@@ -4964,7 +4964,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let text = "# Title\niiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
-                let galley = layout_editor(ui, text, &crate::theme::by_name("Graphite"),
+                let galley = layout_editor(ui, text, &crate::theme::by_name("Moss"),
                     &Settings::default(), None, 600.0, (0, 0), &mut Vec::new());
                 let glyphs = &galley.rows[1].glyphs;
                 let first = glyphs.first().unwrap();
@@ -4992,7 +4992,7 @@ mod tests {
         }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut overlays = Vec::new();
-                let palette = crate::theme::by_name("Graphite");
+                let palette = crate::theme::by_name("Moss");
                 let settings = Settings::default();
                 let opening = note.body.find("[[").unwrap();
                 let editor_opening = note.body.find("[the source]").unwrap();
@@ -5051,7 +5051,7 @@ mod tests {
         }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let mut overlays = Vec::new();
-                let galley = layout_editor(ui, &note.body, &crate::theme::by_name("Graphite"),
+                let galley = layout_editor(ui, &note.body, &crate::theme::by_name("Moss"),
                     &Settings::default(), None, ui.available_width(), (usize::MAX, usize::MAX), &mut overlays);
                 let (start, end) = overlays.iter().find_map(|overlay| match overlay {
                     Overlay::Footnote { start, end, .. } => Some((*start, *end)),
@@ -5084,7 +5084,7 @@ mod tests {
                 "PDFs, and virtually any other attachments.\nAfter the list.");
             let width = 186.0;
             let settings = Settings::default();
-            let galley = layout_editor(&ui, text, &crate::theme::by_name("Graphite"),
+            let galley = layout_editor(&ui, text, &crate::theme::by_name("Moss"),
                 &settings, None, width, (usize::MAX, usize::MAX), &mut Vec::new());
             assert_eq!(galley.text(), text);
             let groups: Vec<_> = galley.rows.split_inclusive(|row| row.ends_with_newline).collect();
@@ -5114,7 +5114,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let ui = egui::Ui::new(ctx.clone(), egui::Id::new("callout-padding"), egui::UiBuilder::new());
             let text = "> [!TIP]\n> A short note.";
-            let galley = layout_editor(&ui, text, &crate::theme::by_name("Graphite"), &Settings::default(),
+            let galley = layout_editor(&ui, text, &crate::theme::by_name("Moss"), &Settings::default(),
                 None, 500.0, (usize::MAX, usize::MAX), &mut Vec::new());
             let first = galley.pos_from_cursor(egui::text::CCursor::new(0));
             let last = galley.pos_from_cursor(egui::text::CCursor::new(text.chars().count()));
@@ -5125,7 +5125,7 @@ mod tests {
             let text = concat!("> [!TIP] A title of your own\n",
                 "> Add optional title text after the marker. Style the body with bold or code.");
             let width = 220.0;
-            let galley = layout_editor(&ui, text, &crate::theme::by_name("Graphite"), &Settings::default(),
+            let galley = layout_editor(&ui, text, &crate::theme::by_name("Moss"), &Settings::default(),
                 None, width, (usize::MAX, usize::MAX), &mut Vec::new());
             let groups: Vec<_> = galley.rows.split_inclusive(|row| row.ends_with_newline).collect();
             let body = groups[1];
@@ -5144,7 +5144,7 @@ mod tests {
         crate::app::install_fonts(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let ui = egui::Ui::new(ctx.clone(), egui::Id::new("bear-extensions"), egui::UiBuilder::new());
-            let palette = crate::theme::by_name("Graphite");
+            let palette = crate::theme::by_name("Moss");
             let settings = Settings::default();
             let text = concat!("# Document\n\n> [!TIP]\n> This is a tip.\n\n",
                 "Formula $x$ and reference[^1].\n\n",
@@ -5184,7 +5184,7 @@ mod tests {
         crate::app::install_fonts(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let ui = egui::Ui::new(ctx.clone(), egui::Id::new("table-height"), egui::UiBuilder::new());
-            let palette = crate::theme::by_name("Graphite");
+            let palette = crate::theme::by_name("Moss");
             let height = |cell: &str| TableRow::layout(&ui, &palette, &Settings::default(), 300.0,
                 &[cell.into()], &[TableAlignment::Left], false, None).height;
             assert_eq!(height(""), height("Tea"));
@@ -5210,7 +5210,7 @@ mod tests {
     fn live_tables_render_regardless_of_caret_until_explicitly_switched() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = Settings::default();
         let text = "# Title\n\nItem | Count\n--- | ---:\nTea | 2";
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -5235,7 +5235,7 @@ mod tests {
     fn inline_code_stays_compact_and_aligned_with_prose() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = Settings::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let ui = egui::Ui::new(ctx.clone(), egui::Id::new("inline-code-metrics"), egui::UiBuilder::new());
@@ -5254,7 +5254,7 @@ mod tests {
     fn bullets_and_checkboxes_use_the_text_optical_centre() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let mut settings = Settings::default();
         settings.font_size = 15.0;
         let text = "# Title\n- Item text\n- [ ] Task text";
@@ -5282,7 +5282,7 @@ mod tests {
     fn a_note_starting_with_a_list_does_not_enlarge_its_first_item() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = Settings::default();
         let text = "- First item\n- Second item";
         ctx.run(egui::RawInput::default(), |ctx| {
@@ -5314,7 +5314,7 @@ mod tests {
             }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     result = show_editor(ui, &mut note, &Settings::default(),
-                        &crate::theme::by_name("Graphite"), "ro-test", false, None, hint,
+                        &crate::theme::by_name("Moss"), "ro-test", false, None, hint,
                         true, &mut ImageCache::default(), &mut BTreeSet::new());
                 });
             });
@@ -5350,7 +5350,7 @@ mod tests {
     fn heading_and_paragraph_spacing_move_caret_and_selection_together() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = Settings::default();
         let text = "# Titolo\nUn paragrafo\n\n## Sezione\nUltima riga";
         ctx.run(egui::RawInput::default(), |ctx| {
@@ -5413,7 +5413,7 @@ mod tests {
             events, modifiers, ..Default::default()
         }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                result = show_editor(ui, note, &Settings::default(), &crate::theme::by_name("Graphite"),
+                result = show_editor(ui, note, &Settings::default(), &crate::theme::by_name("Moss"),
                     "input-test", false, None, hint, false, &mut ImageCache::default(), &mut BTreeSet::new());
             });
         });
@@ -5473,7 +5473,7 @@ mod tests {
                 events, ..Default::default()
             }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let result = show_editor(ui, note, &Settings::default(), &crate::theme::by_name("Graphite"),
+                    let result = show_editor(ui, note, &Settings::default(), &crate::theme::by_name("Moss"),
                         "image-test", false, None, cursor_hint, false, &mut images, folds);
                     cursor_hint = result.cursor.unwrap_or(cursor_hint);
                 });
@@ -5576,7 +5576,7 @@ mod tests {
         let mut frame = |events| ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let result = show_editor(ui, &mut note, &Settings::default(),
-                    &crate::theme::by_name("Graphite"), "heading-click", false, None,
+                    &crate::theme::by_name("Moss"), "heading-click", false, None,
                     hint, false, &mut ImageCache::default(), &mut BTreeSet::new());
                 hint = result.cursor.unwrap_or(hint);
             });
@@ -5648,7 +5648,7 @@ mod tests {
                 }, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let result = show_editor(ui, &mut note, &Settings::default(),
-                            &crate::theme::by_name("Graphite"), "input-test", false, None,
+                            &crate::theme::by_name("Moss"), "input-test", false, None,
                             (caret, caret), false, &mut ImageCache::default(), &mut BTreeSet::new());
                         assert_eq!(result.cursor, Some((caret - 1, caret - 1)));
                     });
@@ -5680,7 +5680,7 @@ mod tests {
             let mut frame = |events| ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let result = show_editor(ui, &mut note, &Settings::default(),
-                        &crate::theme::by_name("Graphite"), "drag-markdown", false, None,
+                        &crate::theme::by_name("Moss"), "drag-markdown", false, None,
                         hint, false, &mut ImageCache::default(), &mut BTreeSet::new());
                     hint = result.cursor.unwrap_or(hint);
                 });
@@ -5738,7 +5738,7 @@ mod tests {
             }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let result = show_editor(ui, &mut note, &Settings::default(),
-                        &crate::theme::by_name("Graphite"), "click-backspace", false, None,
+                        &crate::theme::by_name("Moss"), "click-backspace", false, None,
                         caret, false, &mut ImageCache::default(), &mut BTreeSet::new());
                     caret = result.cursor.unwrap_or(caret);
                 });
@@ -5862,7 +5862,7 @@ mod tests {
             ..Default::default()
         }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let galley = layout_editor(ui, &note.body, &crate::theme::by_name("Graphite"),
+                let galley = layout_editor(ui, &note.body, &crate::theme::by_name("Moss"),
                     &Settings::default(), None, ui.available_width(), (end, end), &mut Vec::new());
                 row_start = galley.cursor_begin_of_row(&galley.end()).index;
             });
@@ -5924,7 +5924,7 @@ mod tests {
             let ui = egui::Ui::new(ctx.clone(), egui::Id::new("tag-slash"), egui::UiBuilder::new());
             let text = "# Title\n\n#work/\nNext line";
             let caret = text.find("/").unwrap() + 1;
-            let galley = layout_editor(&ui, text, &crate::theme::by_name("Graphite"),
+            let galley = layout_editor(&ui, text, &crate::theme::by_name("Moss"),
                 &Settings::default(), None, 500.0, (caret, caret), &mut Vec::new());
             assert_eq!(galley.text(), text);
             let position = |index| galley.pos_from_cursor(egui::text::CCursor::new(index)).top();
@@ -5955,7 +5955,7 @@ mod tests {
                 events, ..Default::default()
             }, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let result = show_editor(ui, &mut note, &Settings::default(), &crate::theme::by_name("Graphite"),
+                    let result = show_editor(ui, &mut note, &Settings::default(), &crate::theme::by_name("Moss"),
                         "live-reference-test", false, None, hint, false, &mut ImageCache::default(), &mut BTreeSet::new());
                     hint = result.cursor.unwrap_or(hint);
                     link = result.link;
@@ -5992,7 +5992,7 @@ mod tests {
         let (output, _) = frame(vec![]);
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "Provider cloud")));
-        let accent = crate::theme::by_name("Graphite").accent;
+        let accent = crate::theme::by_name("Moss").accent;
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Rect(rect) if rect.stroke.color == accent && rect.rect.contains(provider))));
         assert_eq!(note.body, source);
@@ -6050,7 +6050,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     egui::Frame::new().inner_margin(egui::Margin { left: 60, ..Default::default() })
                         .show(ui, |ui| {
-                            let result = show_editor(ui, note, &Settings::default(), &crate::theme::by_name("Graphite"),
+                            let result = show_editor(ui, note, &Settings::default(), &crate::theme::by_name("Moss"),
                                 "table-menu-test", false, None, hint, false, &mut images, &mut folds);
                             hint = result.cursor.unwrap_or(hint);
                         });
@@ -6153,7 +6153,7 @@ mod tests {
 
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 let ui = egui::Ui::new(ctx.clone(), egui::Id::new("list-break"), egui::UiBuilder::new());
-                let galley = layout_editor(&ui, &note.body, &crate::theme::by_name("Graphite"),
+                let galley = layout_editor(&ui, &note.body, &crate::theme::by_name("Moss"),
                     &Settings::default(), None, 600.0, (second_line, second_line), &mut Vec::new());
                 let first = &galley.rows[0];
                 let second = &galley.rows[1];
@@ -6272,7 +6272,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
         for dark in [false, true] {
-            let palette = crate::theme::by_name(if dark { "Graphite Dark" } else { "Graphite" });
+            let palette = crate::theme::by_name(if dark { "Moss Dark" } else { "Moss" });
             let settings = Settings::default();
             for text in [
                 "# Code\n\n```rust\n    let café = \"ciao 🐻\";\n\n```\nAfter",
@@ -6342,7 +6342,7 @@ mod tests {
     fn list_markers_leave_room_for_drawn_elements() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = crate::model::Settings::default();
         let text = "- [ ] a task\n- a bullet\n1. a number\n  - nested\n    - deeper";
         ctx.run(egui::RawInput::default(), |ctx| {
@@ -6470,7 +6470,7 @@ mod tests {
     fn caret_on_a_list_line_keeps_the_drawn_view() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
-        let palette = crate::theme::by_name("Graphite");
+        let palette = crate::theme::by_name("Moss");
         let settings = crate::model::Settings::default();
         let text = "- [ ] a task\n- a bullet";
         let lay = |cursor: (usize, usize), overlays: &mut Vec<Overlay>| -> Arc<Galley> {

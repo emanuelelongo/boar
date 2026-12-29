@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::dropbox::Dropbox;
-use crate::{dropbox, s3};
+use crate::{dropbox, icloud, s3};
 use crate::model::{self, DeletedNote, Note, Store, SyncProvider};
 
 pub struct Connection {
     pub account: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct RemoteFile {
     pub id: String,
     pub name: String,
@@ -103,16 +103,18 @@ struct RemoteState {
     assets: Vec<RemoteFile>,
 }
 
-enum RemoteStorage {
+enum RemoteStorage<'a> {
     Dropbox(Dropbox),
     S3(s3::S3),
+    ICloud(icloud::Drive<'a>),
 }
 
-impl RemoteStorage {
+impl RemoteStorage<'_> {
     fn ensure_folder(&self, name: &str, parent: &str) -> Result<String, String> {
         match self {
             Self::Dropbox(dropbox) => dropbox.ensure_folder(name, parent),
             Self::S3(_) => Ok(format!("{parent}/{name}")),
+            Self::ICloud(_) => Ok(name.into()),
         }
     }
 
@@ -120,6 +122,8 @@ impl RemoteStorage {
         match self {
             Self::Dropbox(dropbox) => dropbox.list(folder),
             Self::S3(storage) => storage.list(folder),
+            Self::ICloud(drive) => serde_json::from_slice(&drive.request("list", folder, "", None, &[])?)
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -127,6 +131,7 @@ impl RemoteStorage {
         match self {
             Self::Dropbox(dropbox) => dropbox.download(file),
             Self::S3(storage) => storage.download(file),
+            Self::ICloud(drive) => drive.request("download", "", file, None, &[]),
         }
     }
 
@@ -134,6 +139,7 @@ impl RemoteStorage {
         match self {
             Self::Dropbox(dropbox) => dropbox.delete(file),
             Self::S3(storage) => storage.delete(file),
+            Self::ICloud(drive) => drive.request("delete", "", file, None, &[]).map(|_| ()),
         }
     }
 
@@ -141,6 +147,8 @@ impl RemoteStorage {
         match self {
             Self::Dropbox(dropbox) => dropbox.upload(folder, name, bytes, existing),
             Self::S3(storage) => storage.upload(folder, name, bytes, existing),
+            Self::ICloud(drive) => String::from_utf8(drive.request("upload", folder, name, existing, bytes)?)
+                .map_err(|error| error.to_string()),
         }
     }
 }
@@ -149,6 +157,7 @@ pub fn forget_token(provider: SyncProvider) -> Result<(), String> {
     match provider {
         SyncProvider::Dropbox => dropbox::forget_token(),
         SyncProvider::S3 => s3::forget_keys(),
+        SyncProvider::ICloud => Ok(()),
     }
 }
 
@@ -159,6 +168,7 @@ pub fn connect(settings: &model::SyncSettings, keys: s3::Keys, cancelled: &Atomi
             Ok((connection, Some(token)))
         }
         SyncProvider::S3 => s3::connect(&settings.s3, keys).map(|connection| (connection, None)),
+        SyncProvider::ICloud => icloud::account().map(|account| (Connection { account }, None)),
     }
 }
 
@@ -171,15 +181,17 @@ pub struct CloudCatalog {
     pub settings: model::SyncSettings,
     dropbox_token: Option<String>,
     s3_keys: s3::Keys,
+    icloud_locations: HashMap<String, icloud::Location>,
 }
 
 impl CloudCatalog {
     #[cfg(test)]
     pub(crate) fn for_test(entries: Vec<model::Workspace>) -> Self {
-        Self { entries, settings: model::SyncSettings::default(), dropbox_token: None, s3_keys: s3::Keys::default() }
+        Self { entries, settings: model::SyncSettings::default(), dropbox_token: None, s3_keys: s3::Keys::default(), icloud_locations: HashMap::new() }
     }
 
-    pub fn link(&self, workspace: &model::Workspace) -> Result<(), String> {
+    pub fn link(&self, workspace: &model::Workspace) -> Result<model::SyncSettings, String> {
+        let mut settings = self.settings.clone();
         match self.settings.provider {
             SyncProvider::Dropbox => dropbox::save_token(&workspace.id, self.dropbox_token.as_ref().ok_or("Missing Dropbox authorization.")?.as_bytes()),
             SyncProvider::S3 => {
@@ -190,7 +202,15 @@ impl CloudCatalog {
                 client.probe_conditional_writes()?;
                 s3::save_keys(&workspace.id, &self.s3_keys)
             }
-        }
+            SyncProvider::ICloud => {
+                let location = self.icloud_locations.get(&workspace.id).ok_or("The iCloud workspace is unavailable.")?;
+                let drive = icloud::Drive { account: &settings.account, workspace: &location.workspace, owner: &location.owner };
+                drive.request("prepare", "", "", None, &[])?;
+                settings.icloud_location = Some(location.clone());
+                Ok(())
+            }
+        }?;
+        Ok(settings)
     }
 }
 
@@ -208,6 +228,21 @@ fn parse_descriptor(name: &str, content: &[u8]) -> Option<model::Workspace> {
     (workspace.id == id && !workspace.name.trim().is_empty()).then_some(workspace)
 }
 
+pub fn discover_icloud(mut settings: model::SyncSettings, invitation: &str) -> Result<CloudCatalog, String> {
+    settings.account = icloud::account()?;
+    settings.connected = true;
+    let mut entries = Vec::new();
+    let mut icloud_locations = HashMap::new();
+    for entry in icloud::discover(&settings.account, invitation)? {
+        if !model::valid_workspace_id(&entry.id) || !model::valid_workspace_id(&entry.location.workspace)
+            || entry.name.trim().is_empty() || icloud_locations.contains_key(&entry.id) { continue; }
+        icloud_locations.insert(entry.id.clone(), entry.location);
+        entries.push(model::Workspace { id: entry.id, name: entry.name });
+    }
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    Ok(CloudCatalog { entries, settings, dropbox_token: None, s3_keys: s3::Keys::default(), icloud_locations })
+}
+
 pub fn discover(mut settings: model::SyncSettings, keys: s3::Keys, cancelled: &AtomicBool) -> Result<CloudCatalog, String> {
     let (drive, files, dropbox_token) = match settings.provider {
         SyncProvider::Dropbox => {
@@ -222,6 +257,7 @@ pub fn discover(mut settings: model::SyncSettings, keys: s3::Keys, cancelled: &A
             let files = drive.list(&catalog_folder(&drive.root))?;
             (RemoteStorage::S3(drive), files, None)
         }
+        SyncProvider::ICloud => return discover_icloud(settings, ""),
     };
     let mut entries = Vec::new();
     for file in files.iter().filter(|file| file.name.strip_suffix(DESCRIPTOR_SUFFIX).is_some_and(model::valid_workspace_id)) {
@@ -234,7 +270,7 @@ pub fn discover(mut settings: model::SyncSettings, keys: s3::Keys, cancelled: &A
     }
     entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
     settings.connected = true;
-    Ok(CloudCatalog { entries, settings, dropbox_token, s3_keys: keys })
+    Ok(CloudCatalog { entries, settings, dropbox_token, s3_keys: keys, icloud_locations: HashMap::new() })
 }
 
 /// Merge the remote notes and tombstones before publishing local changes.
@@ -249,7 +285,7 @@ pub fn sync(store: &mut Store, workspace: &model::Workspace, allow_prompt: bool,
         }
         phase = now;
     };
-    let settings = &store.settings.sync;
+    let settings = store.settings.sync.clone();
     if !settings.connected {
         return Err(format!("Connect {} in Settings → Sync first.", settings.provider.label()));
     }
@@ -263,11 +299,22 @@ pub fn sync(store: &mut Store, workspace: &model::Workspace, allow_prompt: bool,
             let root = storage.root.clone();
             (RemoteStorage::S3(storage), root)
         }
+        SyncProvider::ICloud => {
+            let location = settings.icloud_location.as_ref();
+            let drive = icloud::Drive {
+                account: &settings.account,
+                workspace: location.map_or(workspace.id.as_str(), |location| location.workspace.as_str()),
+                owner: location.map_or("", |location| location.owner.as_str()),
+            };
+            drive.request("prepare", "", "", None, &[])?;
+            (RemoteStorage::ICloud(drive), String::new())
+        }
     };
     timing("authentication");
-    let catalog_root = if matches!(drive, RemoteStorage::S3(_)) { parent.clone() } else { dropbox_root(settings)? };
+    let catalog_root = if matches!(drive, RemoteStorage::Dropbox(_)) { dropbox_root(&settings)? } else { parent.clone() };
     let (notes_dir, tombstones_dir, assets_dir) = match (&drive, &cache.dropbox_folders) {
         (RemoteStorage::Dropbox(_), Some(folders)) => folders.clone(),
+        (RemoteStorage::ICloud(_), _) => ("notes".into(), "tombstones".into(), "assets".into()),
         _ => {
             let mut root = if matches!(drive, RemoteStorage::S3(_)) { parent } else { drive.ensure_folder("BoarNote", &parent)? };
             if workspace.id != model::DEFAULT_WORKSPACE {
@@ -410,11 +457,17 @@ pub fn sync(store: &mut Store, workspace: &model::Workspace, allow_prompt: bool,
     }
 
     if !cache.published_workspace {
-        let folder = drive.ensure_folder(CATALOG_FOLDER, &catalog_root)?;
-        let name = format!("{}{DESCRIPTOR_SUFFIX}", workspace.id);
-        if !drive.list(&folder)?.iter().any(|file| file.name.eq_ignore_ascii_case(&name)) {
-            let bytes = serde_json::to_vec(workspace).map_err(|error| error.to_string())?;
-            drive.upload(&folder, &name, "application/json", &bytes, None)?;
+        if let RemoteStorage::ICloud(icloud) = &drive {
+            if icloud.owner.is_empty() {
+                icloud.request("publish", "", &workspace.name, None, &[])?;
+            }
+        } else {
+            let folder = drive.ensure_folder(CATALOG_FOLDER, &catalog_root)?;
+            let name = format!("{}{DESCRIPTOR_SUFFIX}", workspace.id);
+            if !drive.list(&folder)?.iter().any(|file| file.name.eq_ignore_ascii_case(&name)) {
+                let bytes = serde_json::to_vec(workspace).map_err(|error| error.to_string())?;
+                drive.upload(&folder, &name, "application/json", &bytes, None)?;
+            }
         }
         cache.published_workspace = true;
     }
@@ -533,7 +586,7 @@ fn apply_remote(
     result
 }
 
-fn sync_assets(drive: &RemoteStorage, folder: &str, remote_files: &[RemoteFile], deleted: &[DeletedNote]) -> Result<usize, String> {
+fn sync_assets(drive: &RemoteStorage<'_>, folder: &str, remote_files: &[RemoteFile], deleted: &[DeletedNote]) -> Result<usize, String> {
     let retired: HashSet<_> = deleted.iter().map(|entry| entry.id.as_str()).collect();
     let is_retired = |rel: &Path| {
         let path = format!("assets/{}", rel.to_string_lossy().replace('\\', "/"));

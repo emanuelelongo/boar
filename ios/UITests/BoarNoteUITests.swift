@@ -118,22 +118,23 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["collection-work"].waitForExistence(timeout: 5))
     }
 
-    func testWorkspaceSelectorIsolatesNotesAndOpensItsSyncSettings() {
+    func testWorkspaceTreeIsolatesNotesAndSettingsOpensSync() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-test", "--ui-test-reset"]
         app.launch()
         XCTAssertTrue(app.buttons["Show sidebar"].waitForExistence(timeout: 10))
         app.buttons["Show sidebar"].tap()
-        let selector = app.buttons["workspace-selector"]
-        XCTAssertTrue(selector.waitForExistence(timeout: 10))
+        let defaultWorkspace = app.buttons["workspace-default"]
+        XCTAssertTrue(defaultWorkspace.waitForExistence(timeout: 10))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["Show sidebar"].waitForExistence(timeout: 5))
-        XCTAssertTrue(selector.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(defaultWorkspace.waitForNonExistence(timeout: 5))
         app.buttons["Show sidebar"].tap()
-        let sidebarReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: selector)
+        let sidebarReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: defaultWorkspace)
         XCTAssertEqual(XCTWaiter.wait(for: [sidebarReady], timeout: 5), .completed)
-        selector.tap()
-        let manage = app.buttons["Manage workspaces…"]
+        let settings = app.buttons["Settings"]
+        settings.tap()
+        let manage = app.buttons["Workspaces"]
         XCTAssertTrue(manage.waitForExistence(timeout: 5))
         manage.tap()
         XCTAssertFalse(app.buttons["Export workspace…"].exists)
@@ -143,6 +144,13 @@ final class BoarNoteUITests: XCTestCase {
         openFromCloud.tap()
         XCTAssertTrue(app.navigationBars["Open from Cloud"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Find workspaces"].exists)
+        let provider = app.descendants(matching: .any)["cloud-provider"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout: 5))
+        provider.tap()
+        app.buttons["iCloud"].tap()
+        XCTAssertTrue(app.textFields["Invitation link (optional)"].waitForExistence(timeout: 5))
+        provider.tap()
+        app.buttons["Dropbox"].tap()
         let access = app.descendants(matching: .any)["dropbox-access"].firstMatch
         XCTAssertTrue(access.waitForExistence(timeout: 5))
         access.tap()
@@ -159,17 +167,17 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No notes here"].waitForExistence(timeout: 8))
 
         app.buttons["Show sidebar"].tap()
-        let cloud = app.buttons["workspace-sync"]
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: cloud)
+        let sync = app.buttons["Workspace Sync"]
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: settings)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
-        cloud.tap()
+        settings.tap()
+        sync.tap()
         XCTAssertTrue(app.navigationBars["Workspace Sync"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Research"].exists)
         XCTAssertTrue(app.buttons["Export workspace…"].exists)
         XCTAssertTrue(app.buttons["Delete workspace…"].exists)
         app.buttons["Done"].tap()
-        selector.tap()
-        app.buttons["Default"].tap()
+        defaultWorkspace.tap()
         XCTAssertTrue(app.staticTexts["Welcome to Boar Note for iOS"].waitForExistence(timeout: 8))
 
         app.terminate()
@@ -177,19 +185,18 @@ final class BoarNoteUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Show sidebar"].waitForExistence(timeout: 10))
         app.buttons["Show sidebar"].tap()
-        let selectorVisible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: selector)
-        XCTAssertEqual(XCTWaiter.wait(for: [selectorVisible], timeout: 5), .completed)
-        selector.tap()
+        let defaultWorkspaceVisible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: defaultWorkspace)
+        XCTAssertEqual(XCTWaiter.wait(for: [defaultWorkspaceVisible], timeout: 5), .completed)
         let research = app.buttons["Research"]
         XCTAssertTrue(research.waitForExistence(timeout: 5))
         XCTAssertTrue(research.isEnabled)
-        XCTAssertTrue(app.buttons["Default"].isSelected)
+        XCTAssertTrue(defaultWorkspace.isSelected)
         research.tap()
         XCTAssertTrue(app.staticTexts["No notes here"].waitForExistence(timeout: 8))
 
         app.buttons["Show sidebar"].tap()
-        XCTAssertTrue(selector.waitForExistence(timeout: 5))
-        selector.tap()
+        XCTAssertTrue(defaultWorkspace.waitForExistence(timeout: 5))
+        settings.tap()
         XCTAssertTrue(manage.waitForExistence(timeout: 5))
         manage.tap()
         XCTAssertTrue(openFromCloud.isEnabled)
@@ -197,10 +204,10 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Open from Cloud"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Find workspaces"].isEnabled)
         app.buttons["Back"].tap()
-        let defaultWorkspace = app.buttons["Default"]
-        XCTAssertTrue(defaultWorkspace.waitForExistence(timeout: 5))
-        XCTAssertTrue(defaultWorkspace.isEnabled)
-        defaultWorkspace.tap()
+        let defaultInSettings = app.collectionViews.buttons["Default"]
+        XCTAssertTrue(defaultInSettings.waitForExistence(timeout: 5))
+        XCTAssertTrue(defaultInSettings.isEnabled)
+        defaultInSettings.tap()
         XCTAssertTrue(app.staticTexts["Welcome to Boar Note for iOS"].waitForExistence(timeout: 8))
 
         app.terminate()
@@ -208,15 +215,15 @@ final class BoarNoteUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Show sidebar"].waitForExistence(timeout: 10))
         app.buttons["Show sidebar"].tap()
-        XCTAssertTrue(selector.waitForExistence(timeout: 5))
-        selector.tap()
+        XCTAssertTrue(defaultWorkspace.waitForExistence(timeout: 5))
         XCTAssertTrue(research.waitForExistence(timeout: 5))
         research.tap()
         XCTAssertTrue(app.staticTexts["No notes here"].waitForExistence(timeout: 8))
 
         app.buttons["Show sidebar"].tap()
-        XCTAssertTrue(cloud.waitForExistence(timeout: 5))
-        cloud.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        sync.tap()
         let delete = app.buttons["Delete workspace…"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
@@ -225,23 +232,77 @@ final class BoarNoteUITests: XCTestCase {
         confirmDelete.tap()
         XCTAssertTrue(app.staticTexts["Welcome to Boar Note for iOS"].waitForExistence(timeout: 8))
         app.buttons["Show sidebar"].tap()
-        XCTAssertTrue(selector.waitForExistence(timeout: 5))
-        selector.tap()
-        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        XCTAssertTrue(defaultWorkspace.waitForExistence(timeout: 5))
         XCTAssertFalse(research.exists)
     }
 
-    func testNotesContainsFiltersAndTrashStaysOutside() throws {
+    func testSidebarGroupsWorkspaceFiltersAndKeepsSettingsAtTheBottom() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--sidebar", "--dark"]
         app.launch()
-        XCTAssertTrue(app.buttons["collection-Untagged"].waitForExistence(timeout: 10))
-        app.buttons["Collapse Notes"].tap()
-        XCTAssertFalse(app.buttons["collection-Untagged"].exists)
+        let tag = app.buttons["collection-projects"]
+        XCTAssertTrue(tag.waitForExistence(timeout: 10))
+        let filters = ["Today", "This Week", "Locked", "Pinned"].map { app.buttons["collection-" + $0] }
+        let heading = app.staticTexts["Tags"]
+        XCTAssertTrue(heading.exists)
+        XCTAssertTrue(filters.allSatisfy(\.exists))
+        XCTAssertLessThan(filters[3].frame.maxY, heading.frame.minY)
+        XCTAssertLessThan(heading.frame.maxY, tag.frame.minY)
+        for filter in ["This Month", "This Year", "Untagged", "Todo"] {
+            XCTAssertFalse(app.buttons["collection-" + filter].exists)
+        }
+        app.buttons["Collapse workspace"].tap()
+        XCTAssertFalse(tag.exists)
+        XCTAssertFalse(heading.exists)
+        XCTAssertFalse(filters[0].exists)
         XCTAssertTrue(app.buttons["collection-Trash"].exists)
-        app.buttons["Expand Notes"].tap()
-        XCTAssertTrue(app.buttons["collection-Untagged"].exists)
-        XCTAssertFalse(app.buttons["New tag"].exists)
+        app.buttons["Expand workspace"].tap()
+        XCTAssertTrue(tag.exists)
+        XCTAssertFalse(app.buttons["workspace-selector"].exists)
+        XCTAssertFalse(app.buttons["workspace-sync"].exists)
+        filters[1].tap()
+        XCTAssertTrue(app.buttons["Show sidebar"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["This Week"].exists)
+        app.buttons["Show sidebar"].tap()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(settings.frame.minY, app.buttons["collection-Trash"].frame.maxY)
+        settings.tap()
+        let about = app.buttons["About"]
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
+        about.tap()
+        XCTAssertTrue(app.navigationBars["About"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Version"].exists)
+        for label in ["Boar Note website", "Source code on GitHub", "Support", "Privacy policy", "License"] {
+            XCTAssertTrue(app.descendants(matching: .any)[label].firstMatch.exists)
+        }
+        app.buttons["Back"].tap()
+        let sidebar = app.buttons["Sidebar"]
+        sidebar.tap()
+        let year = app.switches["sidebar-filter-thisYear"]
+        let today = app.switches["sidebar-filter-today"]
+        XCTAssertTrue(year.waitForExistence(timeout: 5))
+        XCTAssertEqual(year.value as? String, "0")
+        year.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        today.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertEqual(year.value as? String, "1")
+        XCTAssertEqual(today.value as? String, "0")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["collection-This Year"].waitForExistence(timeout: 5))
+        XCTAssertFalse(filters[0].exists)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["collection-This Year"].waitForExistence(timeout: 5))
+        XCTAssertFalse(filters[0].exists)
+        settings.tap()
+        sidebar.tap()
+        XCTAssertTrue(year.waitForExistence(timeout: 5))
+        year.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        today.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(filters[0].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["collection-This Year"].exists)
     }
 
     func testTrashSwipesRestoreAndPermanentlyDelete() {
@@ -446,9 +507,9 @@ final class BoarNoteUITests: XCTestCase {
         field.typeText("# Brief\n\nPrivate text.")
         app.buttons["Hide keyboard"].tap()
         app.buttons["Note options"].tap()
-        let encrypt = app.buttons["Encrypt note…"]
-        XCTAssertTrue(encrypt.waitForExistence(timeout: 5))
-        encrypt.tap()
+        let lock = app.buttons["Lock note…"]
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        lock.tap()
         let password = app.secureTextFields["Password"]
         XCTAssertTrue(password.waitForExistence(timeout: 5))
         password.tap()
@@ -456,7 +517,7 @@ final class BoarNoteUITests: XCTestCase {
         let confirmation = app.secureTextFields["Confirm password"]
         confirmation.tap()
         confirmation.typeText("my test passphrase")
-        app.buttons["Encrypt"].tap()
+        app.buttons["Lock"].tap()
         let unlockNote = app.buttons["Unlock note"]
         XCTAssertTrue(unlockNote.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Private text."].exists)

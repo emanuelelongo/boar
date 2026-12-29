@@ -86,11 +86,11 @@ struct NotePasswordView: View {
                 if let message { Text(message).foregroundStyle(.red) }
                 if task != nil { ProgressView() }
             }
-            .navigationTitle(note.encrypted ? "Unlock note" : "Encrypt note").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(note.encrypted ? "Unlock note" : "Lock note").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(note.encrypted ? "Unlock" : "Encrypt") { submit() }
+                    Button(note.encrypted ? "Unlock" : "Lock") { submit() }
                         .disabled(password.isEmpty || (!note.encrypted && password != confirmation) || task != nil)
                 }
             }

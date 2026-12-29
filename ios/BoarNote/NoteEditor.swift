@@ -156,7 +156,7 @@ struct NoteDetailView: View {
                                     Button("Lock note", systemImage: "lock") { lock() }
                                     Button("Remove password…", systemImage: "lock.open") { confirmUnprotect = true }
                                 } else if !note.encrypted && canEdit {
-                                    Button("Encrypt note…", systemImage: "lock") { showPassword = true }
+                                    Button("Lock note…", systemImage: "lock") { showPassword = true }
                                 }
                                 Divider()
                                 if note.htmlFilename == nil {

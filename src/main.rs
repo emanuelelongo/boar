@@ -21,6 +21,7 @@ mod oauth;
 mod selection;
 mod rich_content;
 mod s3;
+mod icloud;
 mod sync;
 mod table_editor;
 mod tag_icons;
@@ -125,7 +126,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1108.0, 900.0])
         .with_min_inner_size([980.0, 620.0])
-        .with_title(model::APP_NAME)
+        .with_title("Boar")
         .with_icon(std::sync::Arc::new(window_icon()));
     #[cfg(target_os = "macos")]
     {
