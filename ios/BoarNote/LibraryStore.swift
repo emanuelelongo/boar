@@ -629,6 +629,17 @@ final class WorkspaceManager {
         try open(workspace)
     }
 
+    func deleteFromICloud(_ workspace: Workspace, catalog: CloudWorkspaceCatalog) async throws -> String? {
+        let drive: CloudSync
+        if let local = entries.first(where: { $0.id == workspace.id }) {
+            drive = library(for: local).drive
+            drive.restoreCredentials()
+        } else {
+            drive = CloudSync(workspaceID: workspace.id)
+        }
+        return try await drive.deleteFromICloud(workspace, catalog: catalog)
+    }
+
     func removeCurrent() throws {
         let id = store.workspace.id
         try store.removeFromDevice()

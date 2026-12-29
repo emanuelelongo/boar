@@ -1,6 +1,6 @@
 [package]
 name = "boarnote"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Boar Note, a cross-platform Markdown notes app with tags, themes, encryption and Google Drive API sync"
 

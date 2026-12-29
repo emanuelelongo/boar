@@ -90,7 +90,7 @@ static void save(CKDatabase *database, CKRecord *record, void (^complete)(CKReco
     [database addOperation:operation];
 }
 
-static void prepare(CKDatabase *database, CKRecordZoneID *zone, BOOL shared, BoarCloudResult complete) {
+static void prepare(CKDatabase *database, CKRecordZoneID *zone, BOOL shared, BOOL create, BoarCloudResult complete) {
     if (shared) {
         [database fetchRecordWithID:recordID(CKRecordNameZoneWideShare, zone) completionHandler:^(CKRecord *record, NSError *error) {
             CKShare *share = [record isKindOfClass:CKShare.class] ? (CKShare *)record : nil;
@@ -103,10 +103,12 @@ static void prepare(CKDatabase *database, CKRecordZoneID *zone, BOOL shared, Boa
     }
     [database fetchRecordZoneWithID:zone completionHandler:^(CKRecordZone *record, NSError *error) {
         if (record) complete(NSData.data, nil);
-        else if (cloudError(error, CKErrorZoneNotFound)) {
+        else if (create && cloudError(error, CKErrorZoneNotFound)) {
             [database saveRecordZone:[[CKRecordZone alloc] initWithZoneID:zone] completionHandler:^(CKRecordZone *created, NSError *error) {
                 complete(created ? NSData.data : nil, error);
             }];
+        } else if (cloudError(error, CKErrorZoneNotFound)) {
+            complete(nil, failure(@"This workspace is no longer available in iCloud."));
         } else complete(nil, error);
     }];
 }
@@ -305,7 +307,14 @@ void BoarCloudRequest(NSDictionary<NSString *, id> *request, NSData *bytes, Boar
         BOOL shared = owner.length > 0;
         CKDatabase *database = shared ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase;
         NSString *folder = request[@"folder"] ?: @"";
-        if ([action isEqualToString:@"prepare"]) prepare(database, zone, shared, complete);
+        if ([action isEqualToString:@"prepare"]) prepare(database, zone, shared, NO, complete);
+        else if ([action isEqualToString:@"create"] && !shared) prepare(database, zone, NO, YES, complete);
+        else if ([action isEqualToString:@"delete_workspace"] && !shared) {
+            [database deleteRecordZoneWithID:zone completionHandler:^(CKRecordZoneID *deleted, NSError *error) {
+                if (deleted || cloudError(error, CKErrorZoneNotFound)) complete(NSData.data, nil);
+                else complete(nil, error ?: failure(@"Could not delete the iCloud workspace."));
+            }];
+        }
         else if ([action isEqualToString:@"publish"] && !shared) publish(database, zone, name, complete);
         else if ([action isEqualToString:@"list"]) listFiles(database, zone, folder, complete);
         else if ([action isEqualToString:@"upload"]) upload(database, zone, folder, name, request[@"existing"], bytes, complete);

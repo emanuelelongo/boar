@@ -121,6 +121,13 @@ pub enum CopyKind {
     Link,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum WorkspaceConfirmation {
+    DeleteLocal,
+    DeleteICloud,
+    Disconnect,
+}
+
 #[derive(Clone, Debug)]
 pub enum Dialog {
     CreatePassword {
@@ -148,6 +155,7 @@ pub enum Dialog {
     EmptyTrash,
     RestoreWelcome,
     DeleteTheme(String),
+    Workspace(model::Workspace, WorkspaceConfirmation),
     Shortcuts,
     About,
     TagIcon {
@@ -278,6 +286,7 @@ struct ThemeEditor {
 enum CloudOpenEvent {
     Catalog(Box<sync::CloudCatalog>),
     Linked(model::Workspace, model::SyncSettings),
+    Deleted(String),
     #[cfg(target_os = "macos")]
     Sharing(Result<(), String>),
 }
@@ -309,6 +318,7 @@ struct CloudOpen {
     job: Option<CloudJob<CloudOpenEvent>>,
     error: String,
     invitation: String,
+    deleting: Option<String>,
 }
 
 type AttachmentCleanup = Arc<Mutex<Vec<crate::attachments::Cleanup>>>;
@@ -404,7 +414,6 @@ pub struct BoarNoteApp {
     workspaces: model::Workspaces,
     workspace_name: String,
     cloud_open: CloudOpen,
-    workspace_remove_confirm: bool,
     pub store: Store,
     pub selection_server: Option<crate::selection::Server>,
     pub note_link_inbox: Option<crate::note_link::Inbox>,
@@ -536,7 +545,6 @@ impl BoarNoteApp {
             workspaces,
             workspace_name: String::new(),
             cloud_open: CloudOpen::default(),
-            workspace_remove_confirm: false,
             store,
             selection_server: None,
             note_link_inbox: None,
@@ -1472,7 +1480,7 @@ impl BoarNoteApp {
     }
 
     fn start_sync(&mut self, manual: bool, ctx: &egui::Context) {
-        if self.syncing_current_workspace() {
+        if self.syncing_current_workspace() || self.cloud_open.deleting.as_deref() == Some(&self.workspaces.active) {
             return;
         }
         let settings = &self.store.settings.sync;
@@ -1508,6 +1516,7 @@ impl BoarNoteApp {
         manual: bool,
         ctx: &egui::Context,
     ) {
+        if self.cloud_open.deleting.as_deref() == Some(workspace.id.as_str()) { return; }
         let (tx, rx) = mpsc::channel();
         let mut cache = self.sync_caches.remove(&workspace.id).unwrap_or_default();
         self.sync_workers.insert(workspace.id.clone(), WorkspaceSync { done: rx, eligible: eligible.clone() });
@@ -1632,6 +1641,7 @@ impl BoarNoteApp {
             return;
         }
         let settings = self.store.settings.sync.clone();
+        let workspace = self.workspaces.active.clone();
         let keys = self.s3_keys.clone();
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -1640,7 +1650,7 @@ impl BoarNoteApp {
             self.store.settings.sync.last_message.clear();
         }
         std::thread::spawn(move || {
-            let _ = tx.send(sync::connect(&settings, keys, &cancelled));
+            let _ = tx.send(sync::connect(&settings, &workspace, keys, &cancelled));
         });
     }
 
@@ -6057,7 +6067,6 @@ impl BoarNoteApp {
         self.s3_keys = Default::default();
         self.sync_pull = None;
         self.note_sync_pending = true;
-        self.workspace_remove_confirm = false;
         self.dialog = None;
         self.export_open = false;
         self.quick_open = false;
@@ -6070,7 +6079,7 @@ impl BoarNoteApp {
         prefs_heading(ui, p, "Workspaces", "Keep separate collections of notes on this device or in the cloud.");
         for (page, heading, detail, button, icon) in [
             (PrefTab::CreateWorkspace, "Create a workspace", "Start with an empty library.", "Create…", Icon::Plus),
-            (PrefTab::OpenCloud, "Open from Cloud", "Find an existing workspace on Dropbox or S3.", "Browse…", Icon::Download),
+            (PrefTab::OpenCloud, "Open from Cloud", "Find an existing workspace in cloud storage.", "Browse…", Icon::Download),
         ] {
             settings_panel(ui, p, |ui| {
                 ui.horizontal(|ui| {
@@ -6107,45 +6116,54 @@ impl BoarNoteApp {
         prefs_heading(ui, p, &current.name, detail);
         ui.horizontal(|ui| {
             if ui.button("Export workspace…").clicked() { self.export_workspace(); }
-            if current.id != model::DEFAULT_WORKSPACE && !self.workspace_remove_confirm
+            if current.id != model::DEFAULT_WORKSPACE
                 && ui.button(RichText::new("Delete workspace…").color(ui.visuals().error_fg_color)).clicked()
             {
-                self.workspace_remove_confirm = true;
+                self.dialog = Some(Dialog::Workspace(current, WorkspaceConfirmation::DeleteLocal));
             }
         });
-        if current.id != model::DEFAULT_WORKSPACE && self.workspace_remove_confirm {
-            settings_panel(ui, p, |ui| {
-                ui.label(format!("Delete “{}” and its local notes? The cloud copy is kept.", current.name));
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() { self.workspace_remove_confirm = false; }
-                    if ui.button(RichText::new("Delete workspace").color(ui.visuals().error_fg_color)).clicked() {
-                        let outcome: Result<(), String> = (|| {
-                            if self.syncing_current_workspace() || self.cloud_connect.is_some() {
-                                return Err("Wait for synchronization to finish before removing this workspace.".into());
-                            }
-                            if self.store.settings.sync.connected {
-                                sync::forget_token(self.store.settings.sync.provider)?;
-                                self.store.settings.sync.connected = false;
-                                self.mark_dirty();
-                            }
-                            self.open_workspace(model::DEFAULT_WORKSPACE)?;
-
-                            let mut registry = self.workspaces.clone();
-                            registry.entries.retain(|entry| entry.id != current.id);
-                            registry.save()?;
-                            self.workspaces = registry;
-                            self.sync_caches.remove(&current.id);
-                            self.sync_attempts.remove(&current.id);
-                            let directory = model::workspace_directory(&current.id);
-                            if directory.exists() { std::fs::remove_dir_all(directory).map_err(|error| error.to_string())?; }
-                            Ok(())
-                        })();
-                        if let Err(error) = outcome { self.toast(error); }
-                    }
-                });
-            });
-        }
         self.prefs_sync(ui, p, actions);
+    }
+
+    fn remove_local_workspace(&mut self, workspace: &model::Workspace) -> Result<(), String> {
+        if self.workspaces.active != workspace.id || workspace.id == model::DEFAULT_WORKSPACE {
+            return Err("Open the workspace you want to delete first.".into());
+        }
+        if self.syncing_current_workspace() || self.cloud_connect.is_some() {
+            return Err("Wait for synchronization to finish before removing this workspace.".into());
+        }
+        if self.store.settings.sync.connected {
+            self.disconnect_current_workspace()?;
+        }
+        self.open_workspace(model::DEFAULT_WORKSPACE)?;
+        let mut registry = self.workspaces.clone();
+        registry.entries.retain(|entry| entry.id != workspace.id);
+        registry.save()?;
+        self.workspaces = registry;
+        self.sync_caches.remove(&workspace.id);
+        self.sync_attempts.remove(&workspace.id);
+        let directory = model::workspace_directory(&workspace.id);
+        if directory.exists() { std::fs::remove_dir_all(directory).map_err(|error| error.to_string())?; }
+        Ok(())
+    }
+
+    fn disconnect_current_workspace(&mut self) -> Result<(), String> {
+        if self.syncing_current_workspace() || self.cloud_connect.is_some() {
+            return Err("Wait for synchronization to finish before disconnecting this workspace.".into());
+        }
+        sync::forget_token(self.store.settings.sync.provider)?;
+        Self::clear_sync_connection(&mut self.store.settings.sync);
+        self.sync_caches.remove(&self.workspaces.active);
+        self.mark_dirty();
+        Ok(())
+    }
+
+    fn clear_sync_connection(settings: &mut model::SyncSettings) {
+        settings.connected = false;
+        settings.account.clear();
+        settings.icloud_location = None;
+        settings.last_sync = None;
+        settings.last_message.clear();
     }
 
     fn prefs_create_workspace(&mut self, ui: &mut Ui, p: &Palette, actions: &mut Vec<Action>) {
@@ -6189,6 +6207,7 @@ impl BoarNoteApp {
         };
         let cancelled = job.cancelled.load(Ordering::Relaxed);
         self.cloud_open.job = None;
+        self.cloud_open.deleting = None;
         if cancelled { return; }
         match result {
             #[cfg(target_os = "macos")]
@@ -6198,6 +6217,31 @@ impl BoarNoteApp {
             Ok(CloudOpenEvent::Catalog(catalog)) => {
                 self.cloud_open.keys = Default::default();
                 self.cloud_open.catalog = Some(catalog);
+            }
+            Ok(CloudOpenEvent::Deleted(id)) => {
+                if let Some(catalog) = &mut self.cloud_open.catalog {
+                    catalog.entries.retain(|entry| entry.id != id);
+                    let active = self.workspaces.active == id;
+                    let mut settings = if active { self.store.settings.sync.clone() }
+                        else { model::load_workspace_sync_settings(&id) };
+                    if settings.connected && settings.provider == SyncProvider::ICloud
+                        && settings.account == catalog.settings.account
+                        && settings.icloud_location.as_ref().is_none_or(|location| location.owner.is_empty() && location.workspace == id)
+                    {
+                        Self::clear_sync_connection(&mut settings);
+                        self.sync_caches.remove(&id);
+                        if let Err(error) = model::save_workspace_sync_settings(&id, &settings) {
+                            if active {
+                                self.store.settings.sync = settings;
+                                self.mark_dirty();
+                            }
+                            self.toast(format!("Deleted from iCloud. Could not save the local connection: {error}"));
+                            return;
+                        }
+                        if active { self.store.settings.sync = settings; }
+                    }
+                }
+                self.toast("Workspace deleted from iCloud");
             }
             Ok(CloudOpenEvent::Linked(workspace, settings)) => {
                 if self.workspaces.entries.iter().any(|entry| entry.id == workspace.id) {
@@ -6237,7 +6281,10 @@ impl BoarNoteApp {
             settings_panel(ui, p, |ui| {
                 ui.horizontal(|ui| {
                     let cancellable = self.cloud_open.catalog.is_none() && self.cloud_open.settings.provider == SyncProvider::Dropbox;
-                    job.show_progress(ui, "Connecting to cloud storage…", cancellable);
+                    let status = if self.cloud_open.deleting.is_some() {
+                        "Deleting workspace from iCloud…"
+                    } else { "Connecting to cloud storage…" };
+                    job.show_progress(ui, status, cancellable);
                 });
             });
             return;
@@ -6251,15 +6298,22 @@ impl BoarNoteApp {
                     ui.label(RichText::new("Cloud workspaces").strong());
                     for workspace in &catalog.entries {
                         let already_on_device = self.workspaces.entries.iter().any(|entry| entry.id == workspace.id);
-                        let clicked = ui.push_id(&workspace.id, |ui| {
+                        ui.push_id(&workspace.id, |ui| {
                             let status = already_on_device.then_some("On this device");
-                            ui.add_enabled_ui(!already_on_device, |ui| {
-                                settings_nav_row(ui, p, &workspace.name, status, Icon::Workspace, false).clicked()
-                            }).inner
-                        }).inner;
-                        if clicked {
-                            selected = Some(workspace.clone());
-                        }
+                            let size = Vec2::new(ui.available_width(), if status.is_some() { 46.0 } else { 34.0 });
+                            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                                if catalog.can_delete(&workspace.id)
+                                    && ui.button("Delete from iCloud…").clicked()
+                                {
+                                    self.dialog = Some(Dialog::Workspace(workspace.clone(), WorkspaceConfirmation::DeleteICloud));
+                                }
+                                if ui.add_enabled_ui(!already_on_device, |ui| {
+                                    settings_nav_row(ui, p, &workspace.name, status, Icon::Workspace, false).clicked()
+                                }).inner {
+                                    selected = Some(workspace.clone());
+                                }
+                            });
+                        });
                     }
                 }
             });
@@ -6319,6 +6373,23 @@ impl BoarNoteApp {
             };
             let _ = tx.send(result.map(|catalog| CloudOpenEvent::Catalog(Box::new(catalog))));
         });
+    }
+
+    fn begin_icloud_deletion(&mut self, workspace: &model::Workspace) -> Result<(), String> {
+        if self.cloud_open.job.is_some() || self.cloud_connect.is_some() || self.sync_workers.contains_key(&workspace.id) {
+            return Err("Wait for synchronization to finish before deleting this workspace.".into());
+        }
+        let catalog = self.cloud_open.catalog.as_ref().filter(|catalog| catalog.can_delete(&workspace.id))
+            .ok_or("Only the iCloud workspace owner can delete it.")?.clone();
+        let id = workspace.id.clone();
+        self.cloud_open.error.clear();
+        self.cloud_open.deleting = Some(id.clone());
+        let (tx, rx) = mpsc::channel();
+        self.cloud_open.job = Some(CloudJob { done: rx, cancelled: Arc::default() });
+        std::thread::spawn(move || {
+            let _ = tx.send(catalog.delete(&id).map(|()| CloudOpenEvent::Deleted(id)));
+        });
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -6425,19 +6496,8 @@ impl BoarNoteApp {
                     {
                         self.begin_icloud_sharing();
                     }
-                    if ui.button("Disconnect").clicked() {
-                        match sync::forget_token(provider) {
-                            Ok(()) => {
-                                self.store.settings.sync.connected = false;
-                                self.sync_caches.remove(&self.workspaces.active);
-                                self.store.settings.sync.account.clear();
-                                self.store.settings.sync.icloud_location = None;
-                                self.store.settings.sync.last_sync = None;
-                                self.store.settings.sync.last_message.clear();
-                                self.mark_dirty();
-                            }
-                            Err(error) => self.toast(error),
-                        }
+                    if ui.button("Disconnect…").clicked() {
+                        self.dialog = Some(Dialog::Workspace(self.workspaces.current().clone(), WorkspaceConfirmation::Disconnect));
                     }
                 } else if ui.add_enabled(self.cloud_open.job.is_none(), settings_primary(p, &format!("Connect {}", provider.label()))).clicked() {
                     self.begin_cloud_connect();
@@ -6834,6 +6894,45 @@ impl BoarNoteApp {
                             }
                         });
                     }
+                    Dialog::Workspace(workspace, operation) => {
+                        let (title, detail, button) = match operation {
+                            WorkspaceConfirmation::DeleteLocal => (
+                                "Delete workspace from this device?",
+                                format!("This deletes the local notes and attachments in “{}”. The cloud copy stays available.", workspace.name),
+                                "Delete workspace",
+                            ),
+                            WorkspaceConfirmation::DeleteICloud => (
+                                "Delete workspace from iCloud?",
+                                format!("This permanently deletes the cloud notes and attachments in “{}” and ends sharing. Copies on devices stay available.", workspace.name),
+                                "Delete from iCloud",
+                            ),
+                            WorkspaceConfirmation::Disconnect => (
+                                "Disconnect workspace?",
+                                format!("“{}” will stop syncing. The local and cloud copies stay available.", workspace.name),
+                                "Disconnect",
+                            ),
+                        };
+                        dialog_title(ui, p, title, &detail);
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() { close_after.set(true); }
+                            let response = if matches!(operation, WorkspaceConfirmation::Disconnect) {
+                                ui.button(button)
+                            } else {
+                                ui.add(egui::Button::new(RichText::new(button).color(Color32::WHITE))
+                                    .fill(Color32::from_rgb(0x9E, 0x26, 0x32)))
+                            };
+                            if response.clicked() {
+                                let outcome = match operation {
+                                    WorkspaceConfirmation::DeleteLocal => self.remove_local_workspace(workspace),
+                                    WorkspaceConfirmation::DeleteICloud => self.begin_icloud_deletion(workspace),
+                                    WorkspaceConfirmation::Disconnect => self.disconnect_current_workspace(),
+                                };
+                                if let Err(error) = outcome { self.toast(error); }
+                                else { close_after.set(true); }
+                            }
+                        });
+                    }
                     Dialog::RestoreWelcome => {
                         dialog_title(ui, p, "Restore Welcome Note",
                             "Replace the saved welcome note with the current built-in guide?");
@@ -7225,6 +7324,11 @@ mod dialog_tests {
         let disabled = |label| update.nodes.iter().find(|(_, node)| node.label() == Some(label)).unwrap().1.is_disabled();
         assert!(disabled("Renamed in cloud"));
         assert!(!disabled("Default"));
+        let row_y = |label| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.y),
+            _ => None,
+        }).unwrap();
+        assert!((row_y("Default") - row_y("Renamed in cloud")).abs() < 70.0);
     }
 
     #[test]

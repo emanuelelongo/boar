@@ -161,14 +161,18 @@ pub fn forget_token(provider: SyncProvider) -> Result<(), String> {
     }
 }
 
-pub fn connect(settings: &model::SyncSettings, keys: s3::Keys, cancelled: &AtomicBool) -> Result<(Connection, Option<String>), String> {
+pub fn connect(settings: &model::SyncSettings, workspace: &str, keys: s3::Keys, cancelled: &AtomicBool) -> Result<(Connection, Option<String>), String> {
     match settings.provider {
         SyncProvider::Dropbox => {
             let (connection, token, _) = dropbox::authorize(settings.dropbox_folder.as_deref(), cancelled)?;
             Ok((connection, Some(token)))
         }
         SyncProvider::S3 => s3::connect(&settings.s3, keys).map(|connection| (connection, None)),
-        SyncProvider::ICloud => icloud::account().map(|account| (Connection { account }, None)),
+        SyncProvider::ICloud => {
+            let account = icloud::account()?;
+            icloud::Drive { account: &account, workspace, owner: "" }.request("create", "", "", None, &[])?;
+            Ok((Connection { account }, None))
+        }
     }
 }
 
@@ -185,6 +189,19 @@ pub struct CloudCatalog {
 }
 
 impl CloudCatalog {
+    pub fn can_delete(&self, id: &str) -> bool {
+        self.settings.provider == SyncProvider::ICloud
+            && self.icloud_locations.get(id).is_some_and(|location| location.owner.is_empty())
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let location = self.icloud_locations.get(id).filter(|_| self.can_delete(id))
+            .ok_or("Only the iCloud workspace owner can delete it.")?;
+        icloud::Drive { account: &self.settings.account, workspace: &location.workspace, owner: "" }
+            .request("delete_workspace", "", "", None, &[])?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(entries: Vec<model::Workspace>) -> Self {
         Self { entries, settings: model::SyncSettings::default(), dropbox_token: None, s3_keys: s3::Keys::default(), icloud_locations: HashMap::new() }
@@ -774,6 +791,23 @@ mod tests {
             settings.dropbox_folder = Some(path.into());
             assert!(dropbox_root(&settings).is_err());
         }
+    }
+
+    #[test]
+    fn cloud_workspace_deletion_requires_icloud_ownership() {
+        let mut catalog = CloudCatalog::for_test(Vec::new());
+        catalog.icloud_locations.insert("own".into(), icloud::Location {
+            workspace: model::DEFAULT_WORKSPACE.into(), owner: String::new(),
+        });
+        catalog.icloud_locations.insert("shared".into(), icloud::Location {
+            workspace: model::DEFAULT_WORKSPACE.into(), owner: "another-account".into(),
+        });
+        assert!(!catalog.can_delete("own"));
+        catalog.settings.provider = SyncProvider::ICloud;
+        assert!(catalog.can_delete("own"));
+        assert!(!catalog.can_delete("shared"));
+        assert!(!catalog.can_delete("missing"));
+        assert!(catalog.delete("shared").is_err());
     }
 
     #[test]

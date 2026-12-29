@@ -188,6 +188,12 @@ already signed in on the device. In the workspace's sync settings, choose
 Recipients can open the invitation directly or paste it into **Workspaces →
 Open from Cloud…** after selecting iCloud.
 
+On macOS, iPhone, and iPad, owners can use **Delete from iCloud** beside a workspace in
+**Open from Cloud…** to permanently remove its cloud copy and end sharing.
+Device copies remain available. Disconnect the workspace on devices running
+earlier versions of Boar Note first, since those versions can recreate a
+missing cloud workspace during automatic sync.
+
 Select a workspace in **Settings → Workspaces**, then choose **Export workspace**
 to save its notes, attachments, and deletion records as a ZIP. **Import workspace** creates a
 local copy without cloud settings and rejects an existing workspace with

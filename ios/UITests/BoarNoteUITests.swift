@@ -118,6 +118,40 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["collection-work"].waitForExistence(timeout: 5))
     }
 
+    func testDeleteFromICloudIsAvailableOnlyForOwnedWorkspaces() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test", "--ui-test-reset", "--ui-test-icloud-delete"]
+        app.launch()
+        let sidebar = app.buttons["Show sidebar"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 10))
+        sidebar.tap()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let workspaces = app.buttons["Workspaces"]
+        XCTAssertTrue(workspaces.waitForExistence(timeout: 5))
+        workspaces.tap()
+        app.buttons["Open from Cloud…"].tap()
+        let delete = app.buttons["Delete Default from iCloud"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        let local = app.buttons["Default, On this device"]
+        XCTAssertTrue(local.exists)
+        XCTAssertFalse(local.isEnabled)
+        XCTAssertTrue(app.buttons["Shared project"].exists)
+        XCTAssertFalse(app.buttons["Delete Shared project from iCloud"].exists)
+        XCTAssertTrue(delete.isEnabled)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "iCloud workspace actions"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        delete.tap()
+        let confirm = app.buttons["Delete from iCloud"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(delete.isEnabled)
+    }
+
     func testWorkspaceTreeIsolatesNotesAndSettingsOpensSync() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-test", "--ui-test-reset"]
@@ -203,6 +237,10 @@ final class BoarNoteUITests: XCTestCase {
         openFromCloud.tap()
         XCTAssertTrue(app.navigationBars["Open from Cloud"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Find workspaces"].isEnabled)
+        XCTAssertTrue(provider.isEnabled)
+        provider.tap()
+        app.buttons["iCloud"].tap()
+        XCTAssertTrue(app.textFields["Invitation link (optional)"].waitForExistence(timeout: 5))
         app.buttons["Back"].tap()
         let defaultInSettings = app.collectionViews.buttons["Default"]
         XCTAssertTrue(defaultInSettings.waitForExistence(timeout: 5))

@@ -62,9 +62,28 @@ private struct CloudCredentials: Codable, Sendable {
 }
 
 struct CloudWorkspaceCatalog {
-    let entries: [Workspace]
+    private(set) var entries: [Workspace]
     fileprivate let credentials: CloudCredentials
     fileprivate var iCloudLocations: [String: ICloudLocation] = [:]
+
+    func canDelete(_ workspace: Workspace) -> Bool {
+        credentials.cloudProvider == .iCloud && iCloudLocations[workspace.id]?.owner.isEmpty == true
+    }
+
+    mutating func remove(_ workspace: Workspace) {
+        entries.removeAll { $0.id == workspace.id }
+        iCloudLocations.removeValue(forKey: workspace.id)
+    }
+
+    #if targetEnvironment(simulator)
+    static var deletionTestCatalog: Self {
+        let owned = Workspace.standard
+        let shared = Workspace(id: "0123456789abcdef0123456789abcdef", name: "Shared project")
+        return Self(entries: [owned, shared], credentials: CloudCredentials(provider: "icloud"),
+                    iCloudLocations: [owned.id: ICloudLocation(workspace: owned.id, owner: ""),
+                                      shared.id: ICloudLocation(workspace: shared.id, owner: "another-account")])
+    }
+    #endif
 }
 
 private struct CloudRequest: Encodable, Sendable {
@@ -158,6 +177,7 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
             let account = String(decoding: try await iCloud("account"), as: UTF8.self)
             credentials = CloudCredentials(provider: "icloud", iCloudAccount: account,
                 iCloudLocation: ICloudLocation(workspace: workspaceID, owner: ""))
+            _ = try await cloud("create", credentials)
         }
         try persist(credentials)
     }
@@ -241,6 +261,22 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
             _ = try await cloud("prepare", credentials)
         }
         try persist(credentials)
+    }
+
+    func deleteFromICloud(_ workspace: Workspace, catalog: CloudWorkspaceCatalog) async throws -> String? {
+        guard catalog.canDelete(workspace), let location = catalog.iCloudLocations[workspace.id],
+              let account = catalog.credentials.iCloudAccount, !account.isEmpty else {
+            throw CloudFailure(message: "Only the iCloud workspace owner can delete it.")
+        }
+        guard !busy else { throw CloudFailure(message: "Wait for synchronization to finish.") }
+        busy = true
+        defer { busy = false }
+        _ = try await iCloud("delete_workspace", account: account, location: location)
+        if connected, saved?.iCloudAccount == account, let linked = saved?.iCloudLocation,
+           linked.owner.isEmpty, linked.workspace == location.workspace, !disconnect() {
+            return "Deleted from iCloud. Could not disconnect the local copy."
+        }
+        return nil
     }
 
     func share(_ workspace: Workspace) async throws -> CKShare {

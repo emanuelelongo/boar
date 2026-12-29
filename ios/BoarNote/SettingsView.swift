@@ -35,18 +35,20 @@ struct SettingsView: View {
     @State private var s3Keys = S3Keys()
     @State private var confirmWelcome = false
     @State private var removeWorkspace = false
+    @State private var cloudDeletion: Workspace?
     @State private var workspaceName = ""
     @State private var invitation = ""
     @State private var workspaceShare: ICloudSharingSheet?
     @State private var discovery: CloudWorkspaceCatalog?
     @State private var discovering = false
+    @State private var deletingCloudWorkspace = false
     @State private var workspaceError = ""
     @State private var exportingWorkspace = false
     @State private var importingWorkspace = false
     @State private var workspaceBackup: BackupDocument?
     var body: some View {
         NavigationStack {
-            Form {
+            let form = Form {
                 if page == .general {
                     Section {
                         Button { nextPage = .workspaces } label: { Label("Workspaces", systemImage: "square.stack") }
@@ -130,6 +132,12 @@ struct SettingsView: View {
                             dropboxFolder = nil
                             s3 = S3Settings()
                             s3Keys = S3Keys()
+                            #if targetEnvironment(simulator)
+                            if CommandLine.arguments.contains("--ui-test"),
+                               CommandLine.arguments.contains("--ui-test-icloud-delete") {
+                                discovery = .deletionTestCatalog
+                            }
+                            #endif
                             nextPage = .openCloud
                         }
                     }
@@ -141,55 +149,7 @@ struct SettingsView: View {
                     }
                     if !workspaceError.isEmpty { Text(workspaceError).foregroundStyle(.secondary) }
                 }
-                if page == .openCloud {
-                    Section {
-                        if discovering {
-                            ProgressView("Connecting to cloud storage…")
-                        } else if let discovery {
-                            if discovery.entries.isEmpty { Text("No workspaces found in this cloud location.") }
-                            ForEach(discovery.entries) { workspace in
-                                let alreadyOnDevice = workspaces.entries.contains { $0.id == workspace.id }
-                                Button {
-                                    discovering = true
-                                    workspaceError = ""
-                                    Task {
-                                        defer { discovering = false }
-                                        do {
-                                            try await workspaces.openFromCloud(workspace, catalog: discovery)
-                                            dismiss()
-                                        } catch { workspaceError = error.localizedDescription }
-                                    }
-                                } label: {
-                                    if alreadyOnDevice {
-                                        LabeledContent(workspace.name, value: "On this device")
-                                    } else {
-                                        Text(workspace.name)
-                                    }
-                                }.disabled(alreadyOnDevice)
-                            }
-                            Button("Change cloud connection…") { self.discovery = nil }
-                        } else {
-                            providerFields
-                            if cloudProvider == .iCloud {
-                                TextField("Invitation link (optional)", text: $invitation)
-                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            }
-                            Button("Find workspaces", systemImage: "magnifyingglass") {
-                                discovering = true
-                                workspaceError = ""
-                                Task {
-                                    defer { discovering = false }
-                                    do {
-                                        discovery = try await store.drive.discover(cloudProvider, s3: s3, keys: s3Keys, dropboxFolder: dropboxFolder, invitation: invitation)
-                                        invitation = ""
-                                        s3Keys = S3Keys()
-                                    } catch { workspaceError = error.localizedDescription }
-                                }
-                            }
-                        }
-                        if !workspaceError.isEmpty { Text(workspaceError).foregroundStyle(.secondary) }
-                    }
-                }
+                if page == .openCloud { openCloudFields }
                 if page == .sync {
                     Section(store.workspace.name) {
                         Button("Export workspace…", systemImage: "square.and.arrow.up") {
@@ -228,6 +188,7 @@ struct SettingsView: View {
                         } else {
                             Text(store.drive.message).font(.callout).foregroundStyle(.secondary)
                             providerFields
+                                .disabled(store.drive.busy)
                             Button("Connect", systemImage: "person.crop.circle.badge.checkmark") {
                                 Task {
                                     do {
@@ -248,7 +209,7 @@ struct SettingsView: View {
                             Toggle(filter.collection.title, isOn: Binding(get: {
                                 sidebarFilters.split(separator: ",").contains(Substring(filter.rawValue))
                             }, set: { visible in
-                                var shown = Set(sidebarFilters.split(separator: ",").map(String.init))
+                                var shown = Set(sidebarFilters.split(separator: ",").map { String($0) })
                                 if visible { shown.insert(filter.rawValue) }
                                 else { shown.remove(filter.rawValue) }
                                 sidebarFilters = SidebarFilter.allCases.map(\.rawValue).filter(shown.contains).joined(separator: ",")
@@ -289,6 +250,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            form
             .id(page)
             .navigationTitle(page.rawValue).navigationBarTitleDisplayMode(.inline)
             .fileExporter(isPresented: $exportingWorkspace, document: workspaceBackup,
@@ -334,6 +296,27 @@ struct SettingsView: View {
             .confirmationDialog("Disconnect synchronization?", isPresented: $disconnect, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) { store.drive.disconnect() }
             } message: { Text("Your local notes and the cloud copy are kept.") }
+            .alert("Delete workspace from iCloud?", isPresented: Binding(
+                get: { cloudDeletion != nil },
+                set: { if !$0 { cloudDeletion = nil } }
+            ), presenting: cloudDeletion) { workspace in
+                Button("Cancel", role: .cancel) {}
+                Button("Delete from iCloud", role: .destructive) {
+                    guard !discovering, !deletingCloudWorkspace, let catalog = discovery else { return }
+                    deletingCloudWorkspace = true
+                    workspaceError = ""
+                    Task {
+                        defer { deletingCloudWorkspace = false }
+                        do {
+                            let warning = try await workspaces.deleteFromICloud(workspace, catalog: catalog)
+                            discovery?.remove(workspace)
+                            workspaceError = warning ?? ""
+                        } catch { workspaceError = error.localizedDescription }
+                    }
+                }
+            } message: { workspace in
+                Text("This permanently deletes the cloud notes and attachments in “\(workspace.name)” and ends sharing. Copies on devices stay available.")
+            }
             .confirmationDialog("Restore the welcome note?", isPresented: $confirmWelcome, titleVisibility: .visible) {
                 Button("Restore Welcome Note") {
                     restoreWelcome()
@@ -343,10 +326,78 @@ struct SettingsView: View {
         }
     }
 
+    private var openCloudFields: some View {
+        Section {
+            if deletingCloudWorkspace {
+                ProgressView("Deleting workspace from iCloud…")
+            } else if discovering {
+                ProgressView("Connecting to cloud storage…")
+            } else if let discovery {
+                if discovery.entries.isEmpty { Text("No workspaces found in this cloud location.") }
+                ForEach(discovery.entries) { workspace in
+                    let alreadyOnDevice = workspaces.entries.contains { $0.id == workspace.id }
+                    HStack {
+                        Button {
+                            discovering = true
+                            workspaceError = ""
+                            Task {
+                                defer { discovering = false }
+                                do {
+                                    try await workspaces.openFromCloud(workspace, catalog: discovery)
+                                    dismiss()
+                                } catch { workspaceError = error.localizedDescription }
+                            }
+                        } label: {
+                            if alreadyOnDevice {
+                                LabeledContent(workspace.name, value: "On this device")
+                            } else {
+                                Text(workspace.name)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(alreadyOnDevice)
+                        if discovery.canDelete(workspace) {
+                            Button(role: .destructive) {
+                                cloudDeletion = workspace
+                            } label: {
+                                Image(systemName: "trash")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete \(workspace.name) from iCloud")
+                        }
+                    }
+                }
+                Button("Change cloud connection…") { self.discovery = nil }
+            } else {
+                providerFields
+                if cloudProvider == .iCloud {
+                    TextField("Invitation link (optional)", text: $invitation)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                Button("Find workspaces", systemImage: "magnifyingglass") {
+                    discovering = true
+                    workspaceError = ""
+                    Task {
+                        defer { discovering = false }
+                        do {
+                            discovery = try await store.drive.discover(cloudProvider, s3: s3, keys: s3Keys, dropboxFolder: dropboxFolder, invitation: invitation)
+                            invitation = ""
+                            s3Keys = S3Keys()
+                        } catch { workspaceError = error.localizedDescription }
+                    }
+                }
+            }
+            if !workspaceError.isEmpty { Text(workspaceError).foregroundStyle(.secondary) }
+        }
+    }
+
     @ViewBuilder private var providerFields: some View {
         Picker("Provider", selection: $cloudProvider) {
             ForEach(CloudProvider.allCases) { Text($0.rawValue).tag($0) }
-        }.accessibilityIdentifier("cloud-provider").disabled(store.drive.busy)
+        }.accessibilityIdentifier("cloud-provider")
         if cloudProvider == .s3 {
             Group {
                 TextField("Endpoint", text: $s3.endpoint)
@@ -356,8 +407,8 @@ struct SettingsView: View {
                 TextField("Access key ID", text: $s3Keys.access)
                 SecureField("Secret access key", text: $s3Keys.secret).textContentType(.oneTimeCode)
             }
-            .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(store.drive.busy)
-            Toggle("Path-style addressing", isOn: $s3.path_style).disabled(store.drive.busy)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Toggle("Path-style addressing", isOn: $s3.path_style)
         } else if cloudProvider == .dropbox {
             Picker("Dropbox access", selection: Binding(
                 get: { dropboxFolder != nil },
@@ -365,12 +416,12 @@ struct SettingsView: View {
             )) {
                 Text("App folder").tag(false)
                 Text("Full Dropbox").tag(true)
-            }.accessibilityIdentifier("dropbox-access").disabled(store.drive.busy)
+            }.accessibilityIdentifier("dropbox-access")
             if dropboxFolder != nil {
                 TextField("Dropbox folder", text: Binding(get: { dropboxFolder ?? "" }, set: { dropboxFolder = $0 }),
                           prompt: Text("/Shared/Team"))
                     .accessibilityLabel("Dropbox folder").accessibilityIdentifier("dropbox-folder")
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(store.drive.busy)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Text("Dropbox grants access to the whole account. Boar Note syncs within the chosen folder.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
