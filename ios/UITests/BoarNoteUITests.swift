@@ -314,7 +314,8 @@ final class BoarNoteUITests: XCTestCase {
             let empty = app.staticTexts["No notes here"]
             func select(_ collection: String) {
                 app.buttons["Show sidebar"].tap()
-                app.buttons["collection-\(collection)"].tap()
+                let id = collection == "Notes" ? "workspace-default" : "collection-\(collection)"
+                app.buttons[id].tap()
             }
             func swipeNote(from start: CGFloat, to end: CGFloat) {
                 let y = (note.frame.midY - app.frame.minY) / app.frame.height
@@ -363,7 +364,8 @@ final class BoarNoteUITests: XCTestCase {
         let empty = app.staticTexts["No notes here"]
         func collection(_ name: String) {
             app.buttons["Show sidebar"].tap()
-            app.buttons["collection-\(name)"].tap()
+            let id = name == "Notes" ? "workspace-default" : "collection-\(name)"
+            app.buttons[id].tap()
         }
         func selectBoth(trashed: Bool) {
             XCTAssertTrue(welcome.waitForExistence(timeout: 5))
