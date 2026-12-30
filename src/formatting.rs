@@ -384,20 +384,22 @@ fn headings(ui: &mut Ui, actions: &mut Vec<Action>) {
 fn blocks(ui: &mut Ui, p: &Palette, actions: &mut Vec<Action>) {
     use FormatKind::*;
 
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding.x += 22.0;
-        for (name, kind, icon) in [
-            ("Bullet List", Bullet, Icon::List),
-            ("Numbered List", Numbered, Icon::NumberedList),
-        ] {
-            let row = item(ui, actions, name, kind).rect;
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(row.left() + 17.0, row.center().y),
-                Vec2::splat(18.0),
-            );
-            icons::paint(ui.painter(), icon_rect, icon, p.text);
+    for (name, kind, icon) in [
+        ("Bullet List", Bullet, Icon::List),
+        ("Numbered List", Numbered, Icon::NumberedList),
+    ] {
+        let id = ui.id().with(name);
+        let row = egui::Button::new((egui::Atom::custom(id, Vec2::splat(18.0)), name))
+            .gap(8.0)
+            .atom_ui(ui);
+        if let Some(rect) = row.rect(id) {
+            icons::paint(ui.painter(), rect, icon, p.text);
         }
-    });
+        if row.response.clicked() {
+            actions.push(Action::Format(kind));
+            ui.close();
+        }
+    }
     item(ui, actions, "Block Quote", Quote);
     ui.menu_button("To-Do", |ui| {
         theme::menu_contents(ui, p);
@@ -634,6 +636,37 @@ pub fn toolbar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_menu_icons_have_space_before_their_labels() {
+        for theme_name in ["Moss", "Moss Dark"] {
+            let ctx = egui::Context::default();
+            let palette = theme::by_name(theme_name);
+            crate::app::install_fonts(&ctx);
+            theme::apply_context(&ctx, &palette, 16.0);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                theme::menu_contents(ui, &palette);
+                blocks(ui, &palette, &mut Vec::new());
+            });
+            for label in ["Bullet List", "Numbered List"] {
+                let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.galley.rect.translate(text.pos.to_vec2()))
+                    }
+                    _ => None,
+                }).expect("list menu label");
+                let strokes = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { points, stroke } if stroke.color == palette.text
+                        && text.y_range().contains(points[0].y) && points[0].y == points[1].y => {
+                        Some(points[1].x + stroke.width / 2.0)
+                    }
+                    _ => None,
+                });
+                let icon_right = strokes.reduce(f32::max).expect("list menu icon strokes");
+                assert!(icon_right + 4.0 < text.left(), "{theme_name}: {label}");
+            }
+        }
+    }
 
     #[test]
     fn toolbar_geometry_stays_fixed_when_text_buttons_are_hovered() {

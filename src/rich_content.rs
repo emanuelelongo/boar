@@ -45,8 +45,8 @@ impl Graphic {
         source: &str,
         color: Color32,
         size: f32,
-    ) -> Option<egui::TextureHandle> {
-        type Cache = HashMap<egui::Id, Option<egui::TextureHandle>>;
+    ) -> Option<(egui::TextureHandle, Option<f32>)> {
+        type Cache = HashMap<egui::Id, Option<(egui::TextureHandle, Option<f32>)>>;
         let id = egui::Id::new("markdown-graphics");
         let size = size.round().max(1.0) as u32;
         let key = id.with((self, source, color, size));
@@ -55,8 +55,11 @@ impl Graphic {
         {
             return result;
         }
-        let result = render(self, source, color, size)
-            .map(|image| ctx.load_texture(self.alt(), image, egui::TextureOptions::LINEAR));
+        let result = self.render_with_baseline(source, [color.r(), color.g(), color.b()], size)
+            .map(|(pixmap, baseline)| {
+                let texture = ctx.load_texture(self.alt(), color_image(&pixmap), egui::TextureOptions::LINEAR);
+                (texture, baseline)
+            });
         ctx.data_mut(|data| {
             let cache = data.get_temp_mut_or_default::<Cache>(id);
             if cache.len() >= 64 {
@@ -74,10 +77,14 @@ pub fn fit(size: Vec2, width: f32, height: f32) -> Vec2 {
 
 fn render(kind: Graphic, source: &str, color: Color32, size: u32) -> Option<egui::ColorImage> {
     let pixmap = kind.render(source, [color.r(), color.g(), color.b()], size)?;
-    Some(egui::ColorImage::from_rgba_premultiplied(
+    Some(color_image(&pixmap))
+}
+
+fn color_image(pixmap: &resvg::tiny_skia::Pixmap) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_premultiplied(
         [pixmap.width() as usize, pixmap.height() as usize],
         pixmap.data(),
-    ))
+    )
 }
 
 #[cfg(test)]

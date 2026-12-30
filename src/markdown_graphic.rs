@@ -16,7 +16,7 @@ impl Graphic {
         }
     }
 
-    fn svg(self, source: &str, [red, green, blue]: [u8; 3], font_size: u32) -> Option<String> {
+    fn svg(self, source: &str, [red, green, blue]: [u8; 3], font_size: u32) -> Option<(String, Option<f32>)> {
         // Keep rendering bounded while editing imported notes.
         if source.trim().is_empty() || source.len() > 8192 {
             return None;
@@ -27,7 +27,7 @@ impl Graphic {
                 if u16::from(red) + u16::from(green) + u16::from(blue) > 450 {
                     options.theme = mermaid_rs_renderer::Theme::dark();
                 }
-                mermaid_rs_renderer::render_with_options(source, options).ok()
+                Some((mermaid_rs_renderer::render_with_options(source, options).ok()?, None))
             }
             Self::InlineMath | Self::Math => {
                 static FONT: OnceLock<Option<latex_rust::MathFont>> = OnceLock::new();
@@ -38,7 +38,14 @@ impl Graphic {
                 options.display = self == Self::Math;
                 options.font_size_pt = latex_rust::Dim::from_i64(i64::from(font_size));
                 options.color = latex_rust::Color::rgb(red, green, blue);
-                latex_rust::latex_to_svg(source, font, &options).ok()
+                if options.display {
+                    return Some((latex_rust::latex_to_svg(source, font, &options).ok()?, None));
+                }
+                let math = latex_rust::parse(source).ok()?;
+                let layout = latex_rust::layout(&math, font, latex_rust::MathStyle::Text).ok()?;
+                let total = &layout.height + &layout.depth;
+                let baseline = f32::from_bits((&layout.height / &total).to_ieee32_bits());
+                Some((latex_rust::render_svg(&layout, font, &options).ok()?, Some(baseline)))
             }
         }
     }
@@ -49,7 +56,17 @@ impl Graphic {
         color: [u8; 3],
         font_size: u32,
     ) -> Option<resvg::tiny_skia::Pixmap> {
-        rasterize(&self.svg(source, color, font_size)?)
+        self.render_with_baseline(source, color, font_size).map(|(pixmap, _)| pixmap)
+    }
+
+    pub fn render_with_baseline(
+        self,
+        source: &str,
+        color: [u8; 3],
+        font_size: u32,
+    ) -> Option<(resvg::tiny_skia::Pixmap, Option<f32>)> {
+        let (svg, baseline) = self.svg(source, color, font_size)?;
+        Some((rasterize(&svg)?, baseline.filter(|value| (0.0..=1.0).contains(value))))
     }
 }
 

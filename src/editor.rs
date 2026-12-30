@@ -86,7 +86,7 @@ pub enum Overlay {
     },
     TableControl { start: usize, rendered: bool },
     Callout { start: usize, end: usize, first_line: usize, last_line: usize, kind: CalloutKind, default_title: bool, show_icon: bool },
-    Graphic { start: usize, texture: egui::TextureHandle, size: Vec2, centered: bool },
+    Graphic { start: usize, texture: egui::TextureHandle, size: Vec2, inline: Option<InlineMath> },
     Footnote { start: usize, end: usize, label: String, is_definition: bool },
     Link { start: usize, end: usize, target: LinkTarget },
     Checkbox {
@@ -648,7 +648,46 @@ fn visible_markdown(src: &str) -> String {
         .join("\n")
 }
 
-type InlineGraphic = (usize, egui::TextureHandle, Vec2);
+type InlineGraphic = (usize, egui::TextureHandle, Vec2, f32);
+
+#[derive(Clone)]
+struct InlineMath {
+    ascent: f32,
+    source_chars: usize,
+}
+
+fn hide_inline_math_glyphs(galley: &mut Galley, overlays: &[Overlay]) {
+    let mut formulas = overlays.iter().filter_map(|overlay| match overlay {
+        Overlay::Graphic { start, inline: Some(math), .. } => Some(*start..*start + math.source_chars),
+        _ => None,
+    }).peekable();
+    let mut row_start = 0;
+    for placed in &mut galley.rows {
+        let row_end = row_start + placed.glyphs.len();
+        while let Some(range) = formulas.peek().filter(|range| range.start < row_end) {
+            let row = Arc::make_mut(&mut placed.row);
+            let from = range.start.saturating_sub(row_start);
+            let to = range.end.min(row_end) - row_start;
+            // TextEdit recolors selected glyphs, including transparent ones.
+            // Collapse the formula placeholders' quads while keeping their caret advances.
+            for glyph in row.glyphs[from..to].iter().filter(|glyph| !glyph.uv_rect.is_nothing()) {
+                let first = glyph.first_vertex as usize;
+                let quad = &mut row.visuals.mesh.vertices[first..first + 4];
+                for vertex in quad {
+                    vertex.pos = Pos2::new(glyph.pos.x, 0.0);
+                }
+            }
+            if range.end > row_end {
+                break;
+            }
+            formulas.next();
+        }
+        if formulas.peek().is_none() {
+            break;
+        }
+        row_start = row_end + usize::from(placed.ends_with_newline);
+    }
+}
 
 fn append_inline_graphic(
     ui: &Ui,
@@ -663,18 +702,33 @@ fn append_inline_graphic(
     if advance <= 0.0 {
         return None;
     }
-    let texture = Graphic::InlineMath.texture(ui.ctx(), source, color, format.font_id.size)?;
+    let (texture, baseline) = Graphic::InlineMath.texture(ui.ctx(), source, color, format.font_id.size)?;
     let size = rich_content::fit(texture.size_vec2(), job.wrap.max_width, 100.0);
     let height = size.y.max(format.line_height.unwrap_or(0.0));
     let end = first.len_utf8();
     job.append(&source[..end], 0.0, wide_spacer_fmt(format, size.x, advance, format.font_id.size, height));
     job.append(&source[end..], 0.0, hidden_fmt(format, height));
-    Some((start, texture, size))
+    Some((start, texture, size, baseline.unwrap_or(0.5) * size.y))
 }
 
-fn graphic_rect(anchor: Rect, size: Vec2, center_x: Option<f32>) -> Rect {
-    let x = center_x.map_or(anchor.left(), |x| x - size.x / 2.0);
-    Rect::from_min_size(Pos2::new(x, anchor.center().y - size.y / 2.0), size)
+fn inline_graphic_rect(galley: &Galley, start: usize, size: Vec2, ascent: f32, origin: Pos2) -> Rect {
+    let cursor = egui::text::CCursor { index: start, prefer_next_row: true };
+    let anchor = galley.pos_from_cursor(cursor);
+    let location = galley.layout_from_cursor(cursor);
+    let mut top = anchor.center().y - size.y / 2.0;
+    if let Some(row) = galley.rows.get(location.row) {
+        let (before, after) = row.glyphs.split_at(location.column.min(row.glyphs.len()));
+        if let Some(glyph) = before.iter().rev().chain(after).find(|glyph| {
+            let first = glyph.first_vertex as usize;
+            !glyph.uv_rect.is_nothing() && row.visuals.mesh.vertices.get(first..first + 4)
+                .is_some_and(|quad| quad[0].color.a() != 0 && quad[0].pos != quad[2].pos)
+        }) {
+            // Keep tall formulas inside the row already reserved for them.
+            top = (row.pos.y + glyph.pos.y - ascent)
+                .clamp(row.pos.y, (row.pos.y + row.height() - size.y).max(row.pos.y));
+        }
+    }
+    Rect::from_min_size(origin + Vec2::new(anchor.left(), top), size)
 }
 
 fn paint_graphic(painter: &egui::Painter, texture: &egui::TextureHandle, rect: Rect) {
@@ -758,6 +812,7 @@ fn layout_editor(
     find: Option<&str>,
     width: f32,
     cursor: (usize, usize),
+    math_selection: Option<(usize, usize)>,
     overlays: &mut Vec<Overlay>,
     references: &markdown::ReferenceLinks<'_>,
     table_rendered: impl Fn(usize) -> bool,
@@ -849,9 +904,9 @@ fn layout_editor(
                 let editing = has_cursor && sel_b >= line_start_char && sel_a <= end_char;
                 if live && !editing {
                     let source = lines[line_idx + 1..end].join("\n");
-                    if let Some(texture) = kind.texture(ui.ctx(), &source, palette.text, body) {
+                    if let Some((texture, _)) = kind.texture(ui.ctx(), &source, palette.text, body) {
                         let size = rich_content::fit(texture.size_vec2(), width, 460.0);
-                        overlays.push(Overlay::Graphic { start: line_start_char, texture, size, centered: true });
+                        overlays.push(Overlay::Graphic { start: line_start_char, texture, size, inline: None });
                         let base = style_format(palette, settings, InlineStyle::default(), body, false, false, lh);
                         let hidden = hidden_fmt(&base, size.y + 8.0);
                         job.append(line, 0.0, hidden.clone());
@@ -1360,6 +1415,19 @@ fn layout_editor(
         };
         let line_references = Some(references).filter(|_| markdown::reference_definition(trimmed).is_none());
         let tokens = markdown::parse_inline_with_references(&rest, true, line_references);
+        let line_content = line_start_char + leading_chars + prefix_len;
+        let raw_math = math_selection
+            .filter(|&(a, b)| a < b && a >= line_content && b <= line_start_char + line_chars)
+            .and_then(|(a, b)| {
+                let mut start = line_content;
+                tokens.iter().find_map(|token| {
+                    let end = start + token.text.chars().count();
+                    let range = (token.style.math && a >= start.saturating_sub(1) && b <= end + 1)
+                        .then(|| start.saturating_sub(1)..end + 1);
+                    start = end;
+                    range
+                })
+            });
         let mut token_char = 0usize;
         let base_italic = italic || prefix_kind == "quote";
         let line_lh = if heading > 0 || (first_non_empty == Some(line_idx) && heading == 0) {
@@ -1377,7 +1445,6 @@ fn layout_editor(
                 base_italic,
                 line_lh,
             );
-            let line_content = line_start_char + leading_chars + prefix_len;
             let token_start = line_content + token_char;
             let link_source_visible = link_source_visible(&token, line_content);
             if link_source_visible == Some(false) {
@@ -1394,12 +1461,15 @@ fn layout_editor(
                     end: token_start + token.text.chars().count(),
                 });
             }
-            if token.style.math && !markers_visible {
-                if let Some((start, texture, size)) =
+            if token.style.math && !markers_visible
+                && !raw_math.as_ref().is_some_and(|range| range.contains(&token_start))
+            {
+                if let Some((start, texture, size, ascent)) =
                     append_inline_graphic(ui, &mut job, &token.text, &fmt, palette.text, token_start)
                 {
-                    overlays.push(Overlay::Graphic { start, texture, size, centered: false });
-                    token_char += token.text.chars().count();
+                    let source_chars = token.text.chars().count();
+                    overlays.push(Overlay::Graphic { start, texture, size, inline: Some(InlineMath { ascent, source_chars }) });
+                    token_char += source_chars;
                     continue;
                 }
             }
@@ -1422,7 +1492,21 @@ fn layout_editor(
             if token.style.marker && !link_source_visible.unwrap_or(markers_visible) {
                 // Inline markers: hidden entirely (links keep just their
                 // title, emphasis its text).
-                fmt = hidden_fmt(&fmt, size * line_lh);
+                let hidden = hidden_fmt(&fmt, size * line_lh);
+                if let Some(range) = &raw_math {
+                    let from = range.start.saturating_sub(token_start);
+                    let to = range.end.saturating_sub(token_start).min(token.text.chars().count());
+                    if from < to {
+                        let a = char_to_byte(&token.text, from).unwrap_or(0);
+                        let b = char_to_byte(&token.text, to).unwrap_or(token.text.len());
+                        append_text(&mut job, &token.text[..a], hidden.clone(), find, search_bg);
+                        append_text(&mut job, &token.text[a..b], fmt, find, search_bg);
+                        append_text(&mut job, &token.text[b..], hidden, find, search_bg);
+                        token_char += token.text.chars().count();
+                        continue;
+                    }
+                }
+                fmt = hidden;
             }
             append_text(&mut job, &token.text, fmt, find, search_bg);
             token_char += token.text.chars().count();
@@ -1451,6 +1535,7 @@ fn layout_editor(
     let layout = Arc::make_mut(&mut galley);
     wrap_list_continuations(ui, layout, &list_prefixes);
     block_spacing(layout, text, settings, overlays);
+    hide_inline_math_glyphs(layout, overlays);
     galley
 }
 
@@ -2088,10 +2173,11 @@ pub fn show_editor(
     let previous_layout_id = editor_id.with("displayed-markdown-caret");
     let click_layout_id = editor_id.with("clicked-markdown-caret");
     let pointer_gesture = pressed || held || released;
-    let layout_cursor = if pointer_gesture {
+    let editor_focused = !inline_focus && ui.memory(|m| m.has_focus(editor_id));
+    let (mut layout_cursor, mut math_selection) = if pointer_gesture {
         // Keep the text geometry the pointer was aimed at until the gesture ends.
         ui.ctx().data(|data| {
-            let previous = data.get_temp(previous_layout_id).unwrap_or(hidden);
+            let previous = data.get_temp(previous_layout_id).unwrap_or((hidden, None));
             if multi_click {
                 // The first click may have revealed markers before the second press.
                 data.get_temp(click_layout_id).unwrap_or(previous)
@@ -2099,10 +2185,9 @@ pub fn show_editor(
                 previous
             }
         })
-    } else if inline_focus || mouse_caret || !ui.memory(|m| m.has_focus(editor_id)) {
-        hidden
     } else {
-        cursor_hint
+        let caret = if !editor_focused || mouse_caret { hidden } else { cursor_hint };
+        (caret, (editor_focused && cursor_hint.0 < cursor_hint.1).then_some(cursor_hint))
     };
     // TextEdit gives some formatting shortcuts its own editing commands.
     let format_shortcut = (editable && !inline_focus && ui.memory(|memory| memory.has_focus(editor_id)))
@@ -2128,8 +2213,52 @@ pub fn show_editor(
             }
         }
     }
+    let mut cursor_hint = cursor_hint;
+    let mut proj = fold::project(&note.body, folds);
+    if editable && !inline_focus && source_jump.is_none()
+        && ui.memory(|m| m.has_focus(editor_id))
+        && ui.input(|input| input.key_pressed(egui::Key::Tab))
+    {
+        let shift = ui.input(|input| input.modifiers.shift);
+        let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        let selection = TextEdit::load_state(ui.ctx(), editor_id)
+            .and_then(|state| state.cursor.char_range())
+            .map_or(cursor_hint, |range| (range.secondary.index, range.primary.index));
+        let source = (proj.full_char(selection.0), proj.full_char(selection.1));
+        if let Some((updated, source_cursor)) = indent_lines(&note.body, source, shift) {
+            if ui.input_mut(|input| input.consume_key(modifiers, egui::Key::Tab)) && updated != note.body {
+                let mut undo = (note.body.clone(), source);
+                let mut next = source_cursor;
+                let mut after = fold::project(&updated, folds);
+                if !folds.is_empty() {
+                    let hidden_changed = note.body.split('\n').zip(updated.split('\n')).enumerate()
+                        .any(|(line, (before, after))| before != after && proj.proj_line_of_full(line).is_none());
+                    let visible = indent_lines(&proj.text, selection, shift);
+                    if let Some((_, visible_cursor)) = visible.filter(|(text, _)|
+                        !hidden_changed && source.0.abs_diff(source.1) == selection.0.abs_diff(selection.1)
+                            && *text == after.text)
+                    {
+                        next = visible_cursor;
+                        undo = (proj.text, selection);
+                    } else {
+                        // Undo needs the full source when indentation touches folded lines.
+                        folds.clear();
+                        after = fold::identity(&updated);
+                    }
+                }
+                store_selection(ui.ctx(), editor_id, undo.1);
+                record_editor_undo(ui.ctx(), editor_id, undo.0);
+                store_selection(ui.ctx(), editor_id, next);
+                note.body = updated;
+                proj = after;
+                cursor_hint = (next.0.min(next.1), next.0.max(next.1));
+                layout_cursor = cursor_hint;
+                math_selection = (cursor_hint.0 < cursor_hint.1).then_some(cursor_hint);
+                changed = true;
+            }
+        }
+    }
     let folds_active = !folds.is_empty();
-    let proj = fold::project(&note.body, folds);
     let jump_caret = source_jump.and_then(|((start, end), center)| {
         let projected = |caret: usize| {
             let caret = caret.min(proj.full_len.saturating_sub(1));
@@ -2165,25 +2294,6 @@ pub fn show_editor(
             Some(s) => s,
             None => &mut note.body,
         };
-
-        let mut list_indented = false;
-        if editable && cursor_hint.0 == cursor_hint.1 && ui.memory(|m| m.has_focus(editor_id)) {
-            let shift = ui.input(|input| input.modifiers.shift);
-            if ui.input(|input| input.key_pressed(egui::Key::Tab)) {
-                if let Some((range, replacement, caret)) = list_indent_edit(bound, cursor_hint.0, shift) {
-                    let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
-                    if ui.input_mut(|input| input.consume_key(modifiers, egui::Key::Tab)) {
-                        if bound[range.clone()] != replacement {
-                            record_editor_undo(ui.ctx(), editor_id, bound.clone());
-                            bound.replace_range(range, &replacement);
-                            store_caret(ui.ctx(), editor_id, caret);
-                            changed = true;
-                            list_indented = true;
-                        }
-                    }
-                }
-            }
-        }
 
         let mut code_exit_applied = false;
         if editable && cursor_hint.0 == cursor_hint.1 && ui.ctx().memory(|m| m.has_focus(editor_id)) {
@@ -2387,6 +2497,7 @@ pub fn show_editor(
                 find,
                 wrap_width,
                 cursor,
+                math_selection,
                 overlays,
                 &references,
                 |start| views.overrides.get(&full_char(start)).copied().unwrap_or(settings.live_preview),
@@ -2461,11 +2572,11 @@ pub fn show_editor(
             .show(ui);
         let clicked_editor = output.response.clicked_by(egui::PointerButton::Primary);
         ui.ctx().data_mut(|data| {
-            data.insert_temp(previous_layout_id, displayed_cursor);
+            data.insert_temp(previous_layout_id, (displayed_cursor, math_selection));
             if clicked_editor {
-                data.insert_temp(click_layout_id, displayed_cursor);
+                data.insert_temp(click_layout_id, (displayed_cursor, math_selection));
             } else if clicked {
-                data.remove::<(usize, usize)>(click_layout_id);
+                data.remove::<((usize, usize), Option<(usize, usize)>)>(click_layout_id);
             }
         });
         if output.response.drag_stopped_by(egui::PointerButton::Primary) {
@@ -2676,7 +2787,7 @@ pub fn show_editor(
         // A change made through the projection — typed or made by the
         // Return rule above — splices back into the note's full text,
         // shifting the fold anchors with it.
-        if folds_active && (output.response.changed() || enter_applied || marker_edit || code_exit_applied || list_indented) {
+        if folds_active && (output.response.changed() || enter_applied || marker_edit || code_exit_applied) {
             let caret = output
                 .cursor_range
                 .map(|r| r.primary.index)
@@ -3004,10 +3115,13 @@ pub fn show_editor(
                         }
                     }
                 }
-                Overlay::Graphic { start, texture, size, centered } => {
-                    let anchor = galley.pos_from_cursor(egui::text::CCursor::new(*start)).translate(origin.to_vec2());
-                    let center = centered.then(|| output.response.rect.center().x);
-                    let rect = graphic_rect(anchor, *size, center);
+                Overlay::Graphic { start, texture, size, inline } => {
+                    let rect = if let Some(math) = inline {
+                        inline_graphic_rect(&galley, *start, *size, math.ascent, origin)
+                    } else {
+                        let anchor = galley.pos_from_cursor(egui::text::CCursor::new(*start)).translate(origin.to_vec2());
+                        Rect::from_center_size(Pos2::new(output.response.rect.center().x, anchor.center().y), *size)
+                    };
                     if clip.intersects(rect) {
                         paint_graphic(&painter.with_clip_rect(clip), texture, rect);
                     }
@@ -3949,43 +4063,126 @@ fn list_enter_at(text: &str, caret: usize) -> ListEnter {
     }
 }
 
-fn list_indent_edit(
-    text: &str,
-    caret: usize,
-    outdent: bool,
-) -> Option<(std::ops::Range<usize>, String, usize)> {
-    let byte = char_to_byte(text, caret)?;
-    let start = text[..byte].rfind('\n').map_or(0, |index| index + 1);
-    let marker = list_marker_range_at(text, caret)?;
-    let marker_start = char_to_byte(text, marker.0)?;
-    let marker_end = char_to_byte(text, marker.1)?;
-    let indent = marker.0 - text[..start].chars().count();
-    let depth = if outdent { indent.saturating_sub(2) } else { indent + 2 };
-    let mut prefix = " ".repeat(depth);
-    let old_marker = &text[marker_start..marker_end];
-    let digits = old_marker.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 && depth != indent {
-        let mut next = 1;
-        for previous in text[..start].lines().rev() {
-            if fold::list_item_level(previous).is_none() {
-                break;
-            }
-            let trimmed = previous.trim_start();
-            let previous_indent = previous[..previous.len() - trimmed.len()].chars().count();
-            if previous_indent <= depth {
-                if previous_indent == depth {
-                    if let Some((number, _)) = markdown::parse_numbered(trimmed) {
-                        next = number.saturating_add(1);
-                    }
-                }
-                break;
-            }
-        }
-        prefix.push_str(&next.to_string());
+fn indent_lines(text: &str, selection: (usize, usize), outdent: bool) -> Option<(String, (usize, usize))> {
+    let a = char_to_byte(text, selection.0.min(selection.1))?;
+    let b = char_to_byte(text, selection.0.max(selection.1))?;
+    let first = text[..a].rfind('\n').map_or(0, |i| i + 1);
+    let last_end = if a != b && text.as_bytes().get(b - 1) == Some(&b'\n') { b - 1 } else { b };
+    let last = text[..last_end].rfind('\n').map_or(0, |i| i + 1);
+    let first_end = text[first..].find('\n').map_or(text.len(), |i| first + i);
+    let first_line = text[..first].bytes().filter(|&b| b == b'\n').count();
+    let code = markdown::code_line_mask(text);
+    let start = if code[first_line] { first } else { list_item_start(text, first, first_end).0 };
+    if a == b && (code[first_line] || markdown::list_marker_len(text[start..].lines().next()?.trim_start()).is_none()) {
+        return None;
     }
-    prefix.push_str(if depth == indent { old_marker } else { &old_marker[digits..] });
-    let cursor = text[..start].chars().count() + prefix.chars().count() + caret.saturating_sub(marker.1);
-    Some((start..marker_end, prefix, cursor))
+
+    let mut updated = text[..start].to_owned();
+    let mut row_byte = start;
+    let mut old_row = text[..start].chars().count();
+    let mut new_row = old_row;
+    let mut cursor = selection;
+    let mut root = None;
+    let mut continuation = None;
+    let first_line = first_line - text[start..first].bytes().filter(|&b| b == b'\n').count();
+
+    for (row, &in_code) in text[start..].split_inclusive('\n').zip(&code[first_line..]) {
+        let line = row.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let indent = line.len() - trimmed.len();
+        let marker = if in_code || trimmed.starts_with(char::is_whitespace) {
+            None
+        } else {
+            markdown::list_marker_len(trimmed)
+        };
+        let continued = continuation.take().filter(|&(content_indent, _)| !in_code && indent >= content_indent);
+        let nested = root.filter(|&(depth, _)| marker.is_some() && indent > depth);
+        let selected = row_byte <= last;
+        let delta = if let Some((_, delta)) = continued.or(nested) {
+            delta
+        } else {
+            if !selected {
+                break;
+            }
+            root = None;
+            if outdent { -(indent.min(2) as isize) } else { 2 }
+        };
+
+        let mut old_prefix = indent;
+        let mut prefix = match delta {
+            0 => line[..indent].to_owned(),
+            1.. => format!("{}{}", " ".repeat(delta as usize), &line[..indent]),
+            _ => line[delta.unsigned_abs().min(indent)..indent].to_owned(),
+        };
+        if let Some((len, kind)) = marker.filter(|_| continued.is_none()) {
+            if nested.is_none() {
+                root = Some((indent, delta));
+            }
+            old_prefix += len;
+            let marker = &line[indent..old_prefix];
+            if kind == "number" && nested.is_none() && delta != 0 {
+                let digits = marker.bytes().take_while(u8::is_ascii_digit).count();
+                prefix.push_str(&next_indented_number(&updated, prefix.len()).to_string());
+                prefix.push_str(&marker[digits..]);
+            } else {
+                prefix.push_str(marker);
+            }
+            if line.ends_with("  ") {
+                continuation = Some((old_prefix, prefix.len() as isize - old_prefix as isize));
+            }
+        } else if let Some(previous) = continued.filter(|_| line.ends_with("  ")) {
+            continuation = Some(previous);
+        }
+        if line.is_empty() {
+            prefix.clear();
+        }
+
+        let row_chars = row.chars().count();
+        let prefix_chars = prefix.chars().count();
+        let map = |at: usize| {
+            let column = at - old_row;
+            new_row + if column >= old_prefix {
+                prefix_chars + column - old_prefix
+            } else if a == b && marker.is_some() {
+                prefix_chars
+            } else {
+                column.min(prefix_chars)
+            }
+        };
+        let remap = |at: usize, target: &mut usize| {
+            if (old_row..old_row + row_chars).contains(&at) || (at == old_row + row_chars && !row.ends_with('\n')) {
+                *target = map(at);
+            }
+        };
+        remap(selection.0, &mut cursor.0);
+        remap(selection.1, &mut cursor.1);
+        updated.push_str(&prefix);
+        updated.push_str(&row[old_prefix..]);
+        row_byte += row.len();
+        old_row += row_chars;
+        new_row += row_chars - old_prefix + prefix_chars;
+    }
+    for (at, target) in [(selection.0, &mut cursor.0), (selection.1, &mut cursor.1)] {
+        if at >= old_row {
+            *target = new_row + at - old_row;
+        }
+    }
+    updated.push_str(&text[row_byte..]);
+    Some((updated, cursor))
+}
+
+fn next_indented_number(previous: &str, depth: usize) -> usize {
+    previous.lines().rev().find_map(|line| {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let indent = line.len() - trimmed.len();
+        (indent <= depth).then(|| {
+            if indent == depth {
+                markdown::parse_numbered(trimmed).map_or(1, |(number, _)| number.saturating_add(1))
+            } else {
+                1
+            }
+        })
+    }).unwrap_or(1)
 }
 
 fn char_to_byte(text: &str, char_idx: usize) -> Option<usize> {
@@ -4419,9 +4616,8 @@ fn reader_text(
     }
     ui.painter().galley(rect.min, galley.clone(), palette.text);
     crate::emoji::paint(ui.painter(), &galley, rect.min);
-    for (start, texture, size) in reading.graphics {
-        let anchor = galley.pos_from_cursor(egui::text::CCursor::new(start)).translate(rect.min.to_vec2());
-        paint_graphic(ui.painter(), &texture, graphic_rect(anchor, size, None));
+    for (start, texture, size, ascent) in reading.graphics {
+        paint_graphic(ui.painter(), &texture, inline_graphic_rect(&galley, start, size, ascent, rect.min));
     }
     for (start, end, target) in reading.links {
         if clicked_link(ui, &galley, rect.min, ui.clip_rect(), response.id, start, end) {
@@ -4533,7 +4729,7 @@ impl TableRow {
 }
 
 fn show_graphic(ui: &mut Ui, kind: Graphic, source: &str, palette: &Palette, size: f32) -> bool {
-    let Some(texture) = kind.texture(ui.ctx(), source, palette.text, size) else {
+    let Some((texture, _)) = kind.texture(ui.ctx(), source, palette.text, size) else {
         return false;
     };
     let size = rich_content::fit(texture.size_vec2(), ui.available_width(), 460.0);
@@ -4975,8 +5171,8 @@ mod tests {
         ui: &Ui, text: &str, palette: &Palette, settings: &Settings, find: Option<&str>,
         width: f32, cursor: (usize, usize), overlays: &mut Vec<Overlay>,
     ) -> Arc<Galley> {
-        super::layout_editor(ui, text, palette, settings, find, width, cursor, overlays, &Default::default(),
-            |_| settings.live_preview)
+        super::layout_editor(ui, text, palette, settings, find, width, cursor,
+            (cursor.0 < cursor.1).then_some(cursor), overlays, &Default::default(), |_| settings.live_preview)
     }
 
     #[cfg(target_os = "macos")]
@@ -5184,7 +5380,7 @@ mod tests {
             assert!(overlays.iter().any(|overlay| matches!(overlay, Overlay::Footnote { label, .. } if label == "1")));
             let inline_start = text.find("$x$").unwrap() + 1;
             let (start, width) = overlays.iter().find_map(|overlay| match overlay {
-                Overlay::Graphic { start, size, centered: false, .. } => Some((*start, size.x)),
+                Overlay::Graphic { start, size, inline: Some(_), .. } => Some((*start, size.x)),
                 _ => None,
             }).unwrap();
             assert_eq!(start, inline_start);
@@ -5199,6 +5395,77 @@ mod tests {
             assert_eq!(overlays.iter().filter(|overlay| matches!(overlay, Overlay::Graphic { .. })).count(), 2);
             assert!(matches!(list_enter_at("> [!TIP]\n> Text", 15),
                 ListEnter::Continue { marker, .. } if marker == "> "));
+        });
+    }
+
+    #[test]
+    fn inline_math_uses_the_prose_baseline_without_leaving_its_row() {
+        let ctx = egui::Context::default();
+        crate::app::install_fonts(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = crate::theme::by_name("Moss");
+            let mut settings = Settings::default();
+            let text = r"Public $K$ and private $K'$ with a ratio $\frac{1}{2}$.";
+            let source = format!("# Title\n\n{text}");
+            for line_height in [1.2, 1.7, 2.2] {
+                settings.line_height = line_height;
+                let mut overlays = Vec::new();
+                let galley = layout_editor(ui, &source, &palette, &settings, None, 740.0,
+                    (0, 0), &mut overlays);
+                let editor_formulas = overlays.iter().filter_map(|overlay| match overlay {
+                    Overlay::Graphic { start, size, inline: Some(math), .. } => Some((*start, *size, math.ascent)),
+                    _ => None,
+                }).collect::<Vec<_>>();
+                assert_eq!(galley.text(), source);
+
+                let mut reading = ReadingInline::default();
+                let (job, _) = rich_job(markdown::parse_inline(text, false), &palette, &settings,
+                    settings.font_size, false, false, false, palette.text, 740.0, Some((&mut reading, Some(ui))));
+                let preview = layout_markdown_job(ui, job);
+                let preview_formulas = reading.graphics.into_iter()
+                    .map(|(start, _, size, ascent)| (start, size, ascent)).collect::<Vec<_>>();
+                for (galley, formulas) in [(&galley, editor_formulas), (&preview, preview_formulas)] {
+                    assert_eq!(formulas.len(), 3);
+                    for (index, (start, size, ascent)) in formulas.into_iter().enumerate() {
+                        let row = &galley.rows[galley.layout_from_cursor(egui::text::CCursor::new(start)).row];
+                        let baseline = row.pos.y + row.glyphs.iter().find(|glyph| glyph.chr == 'P').unwrap().pos.y;
+                        let rect = inline_graphic_rect(galley, start, size, ascent, Pos2::ZERO);
+                        assert!(rect.top() >= row.pos.y - 0.01 && rect.bottom() <= row.pos.y + row.height() + 0.51);
+                        if index < 2 {
+                            assert!((rect.top() + ascent - baseline).abs() <= 0.51);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn selecting_inline_math_does_not_reveal_its_placeholder_glyphs() {
+        let ctx = egui::Context::default();
+        crate::app::install_fonts(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = crate::theme::by_name("Moss");
+            let text = "# Title\n\n- Text before the cell ID $CID$ and text afterwards.";
+            let start = text.find("CID").unwrap();
+            let end = text.len();
+            let cursor = egui::text::CCursor::new;
+            for width in [170.0, 740.0] {
+                let mut galley = layout_editor(ui, text, &palette, &Settings::default(), None,
+                    width, (0, end), &mut Vec::new());
+                let range = egui::text::CCursorRange::two(cursor(0), cursor(end));
+                egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), &range, None);
+                let quad = |index| {
+                    let location = galley.layout_from_cursor(egui::text::CCursor { index, prefer_next_row: true });
+                    let row = &galley.rows[location.row];
+                    let first = row.glyphs[location.column].first_vertex as usize;
+                    &row.visuals.mesh.vertices[first..first + 4]
+                };
+                assert!(quad(start).iter().all(|vertex| vertex.pos == quad(start)[0].pos));
+                let prose = quad(text.find("afterwards").unwrap());
+                assert_ne!(prose[0].pos, prose[2].pos);
+                assert_eq!(galley.text(), text);
+            }
         });
     }
 
@@ -5249,7 +5516,7 @@ mod tests {
             assert_eq!(overlays.iter().filter(|item| matches!(item, Overlay::TableRow { .. })).count(), 2);
             overlays.clear();
             let source = super::layout_editor(&ui, text, &palette, &settings, None, 500.0,
-                (caret, caret), &mut overlays, &Default::default(), |_| false);
+                (caret, caret), None, &mut overlays, &Default::default(), |_| false);
             assert!(!overlays.iter().any(|item| matches!(item, Overlay::TableRow { .. })));
             assert_eq!(source.text(), text);
         });
@@ -5748,6 +6015,57 @@ mod tests {
     }
 
     #[test]
+    fn dragging_inside_visible_inline_math_keeps_its_source_copyable() {
+        let ctx = egui::Context::default();
+        crate::app::install_fonts(&ctx);
+        let source = "# Note\n\n- Coefficient **$K_{bob}^{CID}$** and another formula $q$.";
+        let start = source.find("CID").unwrap();
+        let end = start + "CID".len();
+        let delimiter = source.find('$').unwrap();
+        let other_formula = source.find("$q$").unwrap() + 1;
+        let mut note = Note::new();
+        note.body = source.into();
+        let id = egui::Id::new(("note-editor", "math-drag"));
+        let mut hint = (start, start);
+        let mut frame = |events| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(740.0, 500.0))),
+            events, ..Default::default()
+        }, |ui| {
+            let result = show_editor(ui, &mut note, &Settings::default(), &crate::theme::by_name("Moss"),
+                "math-drag", false, None, hint, false, &mut ImageCache::default(), &mut BTreeSet::new());
+            hint = result.cursor.unwrap_or(hint);
+        });
+        frame(vec![]);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        store_caret(&ctx, id, start);
+        let galley = |output: &egui::FullOutput| output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == source => Some((text.pos, text.galley.clone())),
+            _ => None,
+        }).expect("editor text");
+        let (origin, raw) = galley(&frame(vec![]));
+        let pos = |index| origin + raw.pos_from_cursor(egui::text::CCursor::new(index)).center().to_vec2();
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos(start)), press(pos(start), true)]);
+        frame(vec![egui::Event::PointerMoved(pos(end))]);
+        frame(vec![press(pos(end), false)]);
+        let (_, selected) = galley(&frame(vec![]));
+        let color = |index| selected.job.sections.iter().find(|section| section.byte_range.contains(&index))
+            .expect("inline math run").format.color;
+        assert_ne!(color(start), Color32::TRANSPARENT);
+        assert_ne!(color(delimiter), Color32::TRANSPARENT);
+        assert_eq!(color(delimiter - 1), Color32::TRANSPARENT);
+        assert_eq!(color(other_formula), Color32::TRANSPARENT);
+
+        let copy = frame(vec![egui::Event::Copy]);
+        assert!(copy.platform_output.commands.iter().any(|command|
+            matches!(command, egui::OutputCommand::CopyText(text) if text == "CID")));
+        assert_eq!(hint, (start, end));
+        assert_eq!(note.body, source);
+    }
+
+    #[test]
     fn clicking_at_line_end_reveals_markdown_before_backspace() {
         let ctx = egui::Context::default();
         crate::app::install_fonts(&ctx);
@@ -5938,6 +6256,84 @@ mod tests {
         assert_eq!(note.body, "1. Parent\n2. Child");
         let caret = note.body.chars().count();
         assert_eq!(result.cursor, Some((caret, caret)));
+    }
+
+    #[test]
+    fn tab_indents_partially_selected_lines_and_keeps_the_selection() {
+        let ctx = egui::Context::default();
+        crate::app::install_fonts(&ctx);
+        let mut note = Note::new();
+        let source = "Prima 🐗\ncaffè\nUltima";
+        note.body = source.into();
+        let selection = (3, 10);
+        let id = egui::Id::new(("note-editor", "input-test"));
+        editor_frame(&ctx, &mut note, selection, vec![]);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        store_selection(&ctx, id, (selection.1, selection.0));
+        editor_frame(&ctx, &mut note, selection, vec![]);
+
+        let result = editor_frame(&ctx, &mut note, selection, vec![key_event(egui::Key::Tab)]);
+        assert!(result.changed);
+        assert_eq!(note.body, "  Prima 🐗\n  caffè\nUltima");
+        assert_eq!(result.cursor, Some((5, 14)));
+        let state = TextEdit::load_state(&ctx, id).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index, 5);
+
+        let result = editor_frame(&ctx, &mut note, (5, 14), vec![egui::Event::Key {
+            key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }]);
+        assert_eq!(note.body, source);
+        assert_eq!(result.cursor, Some(selection));
+        editor_frame(&ctx, &mut note, selection, vec![egui::Event::Key {
+            key: egui::Key::Z, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        assert_eq!(note.body, "  Prima 🐗\n  caffè\nUltima");
+    }
+
+    #[test]
+    fn indent_moves_list_items_with_their_continuations_and_children() {
+        let source = "1. Parent\n2. A  \n   continuation\n  - [x] Child\n3. B\n\nAfter";
+        let selection = (source.find("A  ").unwrap(), source.find("\n\nAfter").unwrap());
+        let (nested, moved) = indent_lines(source, selection, false).unwrap();
+        assert_eq!(nested, "1. Parent\n  1. A  \n     continuation\n    - [x] Child\n  2. B\n\nAfter");
+        assert_eq!(indent_lines(&nested, moved, true).unwrap(), (source.into(), selection));
+
+        let source = "Keep\n10. A  \n    continuation\n  - Child\nAfter";
+        let selection = (source.find("A  ").unwrap(), source.find("Child").unwrap());
+        let (nested, _) = indent_lines(source, selection, false).unwrap();
+        assert_eq!(nested, "Keep\n  1. A  \n     continuation\n    - Child\nAfter");
+        assert_eq!(indent_lines("a\nb", (0, 2), false).unwrap(), ("  a\nb".into(), (2, 4)));
+        assert_eq!(indent_lines("```\n10. x\n```", (4, 8), false).unwrap().0, "```\n  10. x\n```");
+    }
+
+    #[test]
+    fn indenting_a_folded_list_item_keeps_its_child_in_the_undo_history() {
+        let ctx = egui::Context::default();
+        crate::app::install_fonts(&ctx);
+        let mut note = Note::new();
+        let source = "1. Parent\n2. Selected\n  - Child\n\nAfter";
+        note.body = source.into();
+        let mut folds = BTreeSet::from([1]);
+        let start = source.find("Selected").unwrap();
+        let selection = (start, start + 4);
+        let id = egui::Id::new(("note-editor", "folded-indent"));
+        let mut frame = |events, hint| ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            show_editor(ui, &mut note, &Settings::default(), &crate::theme::by_name("Moss"),
+                "folded-indent", false, None, hint, false, &mut ImageCache::default(), &mut folds);
+        });
+        frame(vec![], selection);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        store_selection(&ctx, id, selection);
+        frame(vec![], selection);
+        frame(vec![key_event(egui::Key::Tab)], selection);
+        frame(vec![egui::Event::Key {
+            key: egui::Key::Z, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }], (selection.0 + 2, selection.1 + 2));
+        assert!(folds.is_empty());
+        assert_eq!(note.body, source);
     }
 
     #[test]
