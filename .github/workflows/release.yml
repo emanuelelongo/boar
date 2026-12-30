@@ -38,6 +38,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: drawing/package-lock.json
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Package macOS
         if: runner.os == 'macOS'
@@ -60,7 +65,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-dev libfontconfig-dev libgl-dev libwayland-dev libx11-dev libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends libclang-dev libfontconfig-dev libgl-dev libgtk-3-dev libwayland-dev libwebkit2gtk-4.1-dev libx11-dev libxkbcommon-dev
           cargo build --locked --release
           dir="package/Boar-$PLATFORM"
           mkdir -p dist "$dir"

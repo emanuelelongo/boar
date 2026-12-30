@@ -373,7 +373,11 @@ pub fn by_name(name: &str) -> Palette {
 
 /// Menu actions are rows, not a stack of outlined form buttons.
 pub fn menu_contents(ui: &mut egui::Ui, p: &Palette) {
-    ui.set_min_width(MENU_WIDTH);
+    menu_contents_with_width(ui, p, MENU_WIDTH);
+}
+
+pub fn menu_contents_with_width(ui: &mut egui::Ui, p: &Palette, width: f32) {
+    ui.set_min_width(width);
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.spacing_mut().interact_size.y = MENU_ROW_HEIGHT;

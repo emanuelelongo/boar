@@ -27,3 +27,6 @@ s3_keys.json
 **/xcuserdata/
 *.xcuserstate
 /ios/Renderer/target/
+/drawing/node_modules/
+/drawing/dist/
+/drawing/public/fonts/

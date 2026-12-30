@@ -12,6 +12,16 @@ check(section?.url.scheme == "boarnote-heading", "section links stay within the 
 let desktop = ##"{"version":1,"notes":[{"id":"desktop-1","body":"# Title\n\nHello 🐗\n#work/ideas","created":"2026-12-05T10:20:30.123456789Z","modified":"2026-12-05T11:20:30Z"}],"deleted":[],"tag_icons":{"work":"briefcase"}}"##
 let library = try LibraryCoding.decoder().decode(LibraryFile.self, from: Data(desktop.utf8))
 check(library.notes[0].title == "Title", "desktop title")
+let drawing = Note(body: "# Old title\r\n\r\n![Drawing canvas](assets/drawing/scene.excalidraw.png)\r\n")
+check(drawing.bodyWithTitle("#1 Diagram") == "# #1 Diagram\r\n\r\n![Drawing canvas](assets/drawing/scene.excalidraw.png)\r\n",
+      "renaming a drawing preserves the canvas marker and line endings")
+check(Note(body: "# #1 Diagram").title == "#1 Diagram", "renamed headings preserve literal hashes in the title")
+check(Note(body: "- A list item").bodyWithTitle("List") == "# List\n\n- A list item", "renaming adds a title above a note without a heading")
+check(drawing.bodyWithTitle("Old title") == nil, "renaming to the same title is a no-op")
+var files = Note(body: #"[Report \[Q4\].pdf](assets/panel/report.pdf) [Duplicate](assets/panel/report.pdf) [Foreign](assets/other/report.pdf)"#)
+files.id = "panel"
+files.attachments = ["assets/panel/report.pdf": NoteAttachment(), "assets/other/report.pdf": NoteAttachment()]
+check(files.attachmentLinks(in: files.body).map(\.exportName) == ["Report [Q4].pdf"], "managed attachments retain display names and exclude other notes")
 check(library.notes[0].tags == ["work/ideas"], "hierarchical tag")
 check(library.notes[0].body.contains("🐗"), "emoji preserved")
 let data = try LibraryCoding.encoder().encode(library)

@@ -1,6 +1,6 @@
 [package]
 name = "boarnote"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 description = "Boar Note, a cross-platform Markdown notes app with tags, themes, encryption and Google Drive API sync"
 
@@ -8,7 +8,12 @@ description = "Boar Note, a cross-platform Markdown notes app with tags, themes,
 name = "boar"
 path = "src/main.rs"
 
+[features]
+default = ["excalidraw"]
+excalidraw = ["dep:wry", "dep:gtk"]
+
 [dependencies]
+wry = { version = "0.58.2", optional = true }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 eframe = { version = "0.34.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "web_screen_reader", "x11"] }
@@ -46,6 +51,9 @@ blitz-traits = "=0.3.0-beta.6"
 anyrender = "0.15"
 anyrender_vello_cpu = "0.19"
 stylo_traits = "0.24"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

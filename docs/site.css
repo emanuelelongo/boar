@@ -49,6 +49,9 @@ figcaption { margin-top: .5rem; font-size: .9rem; }
 .downloads dl { display: grid; grid-template-columns: max-content 1fr; gap: .55rem 1.4rem; }
 .downloads dt { font-weight: 650; }
 .downloads dd { margin: 0; }
+.drawings { padding-block: 3rem; border-bottom: 1px solid var(--rule); }
+.drawings p { max-width: 42rem; }
+.drawings figure + figure { margin-top: 1.5rem; }
 .details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(13rem, 18rem); align-items: center; gap: clamp(1.6rem, 6vw, 6rem); padding-block: 3.5rem; }
 .details p { max-width: 38rem; margin-block: .6rem 1.65rem; }
 .mobile { width: min(100%, 18rem); }

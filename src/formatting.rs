@@ -505,8 +505,9 @@ pub fn toolbar(
                 .inner_margin(egui::Margin::symmetric(8, 5)),
         )
         .show_inside(ui, |ui| {
-            let full = ui.available_width() >= 404.0;
-            let width = if full { 398.0 } else { 82.0 };
+            let full_width = if cfg!(feature = "excalidraw") { 426.0 } else { 398.0 };
+            let full = ui.available_width() >= full_width + 6.0;
+            let width = if full { full_width } else { 82.0 };
             ui.horizontal(|ui| {
                 ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
                 Frame::new()
@@ -551,6 +552,11 @@ pub fn toolbar(
                                     item(ui, actions, "Insert Table", Table);
                                     if ui.button("Add Image or Files").clicked() {
                                         actions.push(Action::AttachFile);
+                                        ui.close();
+                                    }
+                                    #[cfg(feature = "excalidraw")]
+                                    if ui.button("New drawing").clicked() {
+                                        actions.push(Action::InsertDrawing);
                                         ui.close();
                                     }
                                     ui.separator();
@@ -611,6 +617,10 @@ pub fn toolbar(
                                 if icons::icon_button(ui, icon, p.text, 19.0, label).clicked() {
                                     actions.push(action);
                                 }
+                            }
+                            #[cfg(feature = "excalidraw")]
+                            if icons::icon_button(ui, Icon::Drawing, p.text, 19.0, "New drawing").clicked() {
+                                actions.push(Action::InsertDrawing);
                             }
                             let extra =
                                 icons::icon_button(ui, Icon::More, p.text, 19.0, "More formatting");

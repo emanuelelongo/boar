@@ -34,6 +34,13 @@ pub fn new_path(id: &str, ext: &str) -> Result<String, String> {
         .ok_or("Invalid attachment path.".into())
 }
 
+pub fn resolve(path: &str) -> std::path::PathBuf {
+    let workspace_path = crate::model::data_dir().join(path);
+    if path.starts_with("assets/") { return workspace_path; }
+    let external = crate::model::expand_tilde(path);
+    if external.is_file() { external } else { workspace_path }
+}
+
 fn checked_path(root: &Path, path: &str) -> io::Result<std::path::PathBuf> {
     let id = owner(path).ok_or_else(|| io::Error::other("Invalid attachment path."))?;
     let assets = root.join("assets");
@@ -187,10 +194,11 @@ pub fn copy_owned(source: &Note, destination: &mut Note, root: &Path) -> Result<
             if owner(path) != Some(source.id.as_str()) || !source.body.contains(path) {
                 continue;
             }
-            let ext = Path::new(path)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or("bin");
+            let ext = if path.ends_with(".excalidraw.png") {
+                "excalidraw.png"
+            } else {
+                Path::new(path).extension().and_then(|ext| ext.to_str()).unwrap_or("bin")
+            };
             let new = new_path(&destination.id, ext)?;
             let target = root.join(&new);
             fs::create_dir_all(target.parent().unwrap()).map_err(|error| error.to_string())?;
@@ -262,5 +270,21 @@ mod tests {
         assert!(copy.body.contains(cross_link));
         remove(root.path(), owned).unwrap();
         assert_eq!(fs::read(root.path().join(copied)).unwrap(), b"photo");
+    }
+
+    #[test]
+    fn duplicate_preserves_the_editable_drawing_suffix() {
+        let root = tempfile::tempdir().unwrap();
+        let path = "assets/owner/sketch.excalidraw.png";
+        fs::create_dir_all(root.path().join("assets/owner")).unwrap();
+        fs::write(root.path().join(path), b"scene").unwrap();
+        let mut source = Note::from_seed("owner", &format!("# Drawing\n\n![Drawing canvas]({path})"), 0, 0);
+        source.attachments.insert(path.into(), Attachment::default());
+        let mut copy = source.clone();
+        copy.id = "copy".into();
+        copy_owned(&source, &mut copy, root.path()).unwrap();
+        let copied = copy.attachments.keys().next().unwrap();
+        assert!(copied.ends_with(".excalidraw.png"));
+        assert!(copy.body.contains(copied));
     }
 }

@@ -124,7 +124,7 @@ struct SettingsView: View {
                         }.disabled(workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.drive.busy)
                     }
                     Section {
-                        Button("Open from Cloud…", systemImage: "icloud.and.arrow.down") {
+                        Button("Open from Cloud", systemImage: "icloud.and.arrow.down") {
                             workspaceError = ""
                             discovery = nil
                             cloudProvider = .dropbox
@@ -142,7 +142,7 @@ struct SettingsView: View {
                         }
                     }
                     Section {
-                        Button("Import workspace…", systemImage: "square.and.arrow.down") {
+                        Button("Import workspace", systemImage: "square.and.arrow.down") {
                             workspaceError = ""
                             importingWorkspace = true
                         }
@@ -152,14 +152,14 @@ struct SettingsView: View {
                 if page == .openCloud { openCloudFields }
                 if page == .sync {
                     Section(store.workspace.name) {
-                        Button("Export workspace…", systemImage: "square.and.arrow.up") {
+                        Button("Export workspace", systemImage: "square.and.arrow.up") {
                             do {
                                 workspaceBackup = try BackupDocument(library: store.library, directory: store.directory, workspace: store.workspace)
                                 exportingWorkspace = true
                             } catch { workspaceError = error.localizedDescription }
                         }.disabled(store.loadFailed)
                         if !store.workspace.isDefault {
-                            Button("Delete workspace…", systemImage: "trash", role: .destructive) {
+                            Button("Delete workspace", systemImage: "trash", role: .destructive) {
                                 removeWorkspace = true
                             }.disabled(store.drive.busy)
                         }
@@ -173,7 +173,7 @@ struct SettingsView: View {
                             Toggle("Automatic sync", isOn: $store.automaticSync)
                             Button("Sync now", systemImage: "arrow.triangle.2.circlepath") { Task { await store.syncNow() } }.disabled(store.drive.busy)
                             if store.drive.canManageICloudShare {
-                                Button("Share workspace…", systemImage: "person.badge.plus") {
+                                Button("Share workspace", systemImage: "person.badge.plus") {
                                     Task {
                                         do {
                                             let share = try await store.drive.share(store.workspace)
@@ -370,7 +370,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Button("Change cloud connection…") { self.discovery = nil }
+                Button("Change cloud connection") { self.discovery = nil }
             } else {
                 providerFields
                 if cloudProvider == .iCloud {

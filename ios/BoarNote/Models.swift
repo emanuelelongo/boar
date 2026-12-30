@@ -113,10 +113,36 @@ enum NoteAttachments {
         return directory.appendingPathComponent(path)
     }
 
+    static func localFile(_ path: String, in directory: URL) throws -> URL {
+        guard let url = try checkedURL(path, in: directory) else { throw CocoaError(.fileNoSuchFile) }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true
+        else { throw CocoaError(.fileReadUnsupportedScheme) }
+        return url
+    }
+
     static func remove(_ path: String, in directory: URL) throws {
         guard let target = try checkedURL(path, in: directory),
               FileManager.default.fileExists(atPath: target.path) else { return }
         try FileManager.default.removeItem(at: target)
+    }
+}
+
+struct NoteAttachmentLink: Identifiable {
+    let path: String
+    let name: String
+    var id: String { path }
+
+    var exportName: String {
+        let stored = path.split(separator: "/").last.map(String.init) ?? "Attachment"
+        let unsafe = CharacterSet(charactersIn: "/\\").union(.controlCharacters)
+        let safe = name.components(separatedBy: unsafe).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !safe.isEmpty, safe != ".", safe != ".." else { return stored }
+        let ext = (stored as NSString).pathExtension
+        let filename = (safe as NSString).pathExtension.isEmpty && ext != "bin" && !ext.isEmpty
+            ? safe + "." + ext : safe
+        return filename.utf8.count <= 255 ? filename : stored
     }
 }
 
@@ -131,6 +157,7 @@ struct Note: Codable, Identifiable, Equatable {
     var importedHTML = false
     var htmlFilename: String?
     var isReadOnly: Bool { readOnly || importedHTML || htmlFilename != nil }
+    var canEditUnencryptedBody: Bool { !encrypted && !isReadOnly && !trashed }
     var encrypted = false
     var cipher: String?
     var lockedTitle: String?
@@ -169,8 +196,51 @@ struct Note: Codable, Identifiable, Equatable {
     var title: String {
         if encrypted { return lockedTitle ?? "Locked note" }
         if let htmlFilename { return htmlFilename }
+        if let range = headingTitleRange {
+            let heading = body[range].trimmingCharacters(in: .whitespaces)
+            if !heading.isEmpty { return String(heading.prefix(120)) }
+        }
         let first = body.components(separatedBy: .newlines).first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         return first.map { String($0.drop(while: { $0 == "#" || $0 == " " }).prefix(120)) }.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled"
+    }
+
+    private var headingTitleRange: Range<String.Index>? {
+        guard let start = body.firstIndex(where: { !$0.isWhitespace }) else { return nil }
+        let end = body[start...].firstIndex(where: \.isNewline) ?? body.endIndex
+        guard let separator = body[start..<end].firstIndex(of: " ") else { return nil }
+        let marker = body[start..<separator]
+        guard (1...6).contains(marker.count), marker.allSatisfy({ $0 == "#" }) else { return nil }
+        return body.index(after: separator)..<end
+    }
+
+    var titleForRename: String {
+        guard let range = headingTitleRange else { return title }
+        return body[range].trimmingCharacters(in: .whitespaces)
+    }
+
+    func bodyWithTitle(_ title: String) -> String? {
+        let title = title.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard canEditUnencryptedBody, !title.isEmpty, title != titleForRename else { return nil }
+        if let range = headingTitleRange { return body.replacingCharacters(in: range, with: title) }
+        return "# \(title)\n\n" + body
+    }
+
+    func attachmentLinks(in source: String) -> [NoteAttachmentLink] {
+        let text = source as NSString
+        var seen = Set<String>()
+        var files: [NoteAttachmentLink] = []
+        let pattern = #"\[((?:\\.|[^\]\\\r\n])*)\]\((assets/[^)\r\n]+)\)"#
+        for match in Markdown.matches(pattern, in: source) {
+            let path = text.substring(with: match.range(at: 2))
+            guard attachments[path] != nil, NoteAttachments.owner(of: path) == id,
+                  seen.insert(path).inserted else { continue }
+            let label = text.substring(with: match.range(at: 1))
+                .replacingOccurrences(of: #"\\([\[\]\\])"#, with: "$1", options: .regularExpression)
+            let name = label.isEmpty ? (path as NSString).lastPathComponent : label
+            files.append(NoteAttachmentLink(path: path, name: name))
+        }
+        return files
     }
     var excerpt: String {
         if encrypted { return "Locked note" }

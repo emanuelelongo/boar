@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import QuickLook
+import UniformTypeIdentifiers
 import WebKit
 
 private struct HTMLNoteView: UIViewRepresentable {
@@ -85,6 +87,9 @@ struct NoteDetailView: View {
     @State private var showPassword = false
     @State private var confirmUnprotect = false
     @State private var unlocked: UnlockedNote?
+    @State private var drawingPreview: DrawingPreview?
+    @State private var drawingFitRequest = 0
+    @State private var showAttachments = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -93,6 +98,12 @@ struct NoteDetailView: View {
                 let canRead = !note.encrypted || (unlocked != nil && unlocked?.cipher == note.cipher)
                 let canEdit = canRead && !note.trashed && !note.isReadOnly
                 let visibleBody = note.encrypted ? unlocked?.body ?? "" : note.body
+                let canvasPath = canRead ? DrawingPreview.standalonePath(in: visibleBody, noteID: id) : nil
+                let canvasURL = canvasPath.flatMap { path -> URL? in
+                    guard !path.isEmpty, let url = store.attachment(path),
+                          FileManager.default.fileExists(atPath: url.path) else { return nil }
+                    return url
+                }
                 VStack(spacing: 0) {
                     if !canRead {
                         ContentUnavailableView {
@@ -104,6 +115,14 @@ struct NoteDetailView: View {
                                 Button("Unlock note") { showPassword = true }.buttonStyle(.borderedProminent)
                             }
                         }
+                    } else if let canvasPath {
+                        if let canvasURL, let image = UIImage(contentsOfFile: canvasURL.path) {
+                            DrawingCanvas(image: image, fitRequest: drawingFitRequest,
+                                          viewportKey: "drawingViewport.\(store.workspace.id).\(id)").id(canvasURL)
+                        } else {
+                            ContentUnavailableView(canvasPath.isEmpty ? "Empty drawing" : "Drawing not available",
+                                                   systemImage: "scribble")
+                        }
                     } else if note.htmlFilename != nil {
                         HTMLNoteView(source: visibleBody, findRequest: findRequest)
                     } else if canEdit {
@@ -112,14 +131,16 @@ struct NoteDetailView: View {
                             titlePinned: $titlePinned, scrollToTopRequest: scrollToTopRequest,
                             fontSize: fontSize, focusOnAppear: focusOnAppear, findRequest: findRequest,
                             keyboardTools: keyboardTools, store: store, noteID: id,
-                            allowsImageInsertion: !note.encrypted, followLink: { store.followLink($0) }
+                            allowsImageInsertion: !note.encrypted, followLink: { store.followLink($0) },
+                            openDrawing: { drawingPreview = DrawingPreview(image: $0) }
                         )
                     } else {
                         MarkdownView(bodyText: visibleBody, store: store, fontSize: fontSize,
-                                     titlePinned: $titlePinned, scrollToTopRequest: scrollToTopRequest)
+                                     titlePinned: $titlePinned, scrollToTopRequest: scrollToTopRequest,
+                                     openDrawing: { drawingPreview = DrawingPreview(image: $0) })
                     }
                 }
-                .navigationTitle(canRead && note.htmlFilename != nil ? note.title : "")
+                .navigationTitle(canRead && (note.htmlFilename != nil || canvasPath != nil) ? note.title : "")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     if canRead && note.htmlFilename == nil && titlePinned {
@@ -141,22 +162,29 @@ struct NoteDetailView: View {
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if canRead && !note.trashed {
+                        if let canvasURL {
+                            Button("Fit drawing", systemImage: "arrow.down.right.and.arrow.up.left") { drawingFitRequest += 1 }
+                                .labelStyle(.iconOnly)
+                            ShareLink(item: canvasURL) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share drawing")
+                        } else if canRead && !note.trashed && canvasPath == nil {
                             ShareLink(item: visibleBody, preview: SharePreview(note.title)) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share note")
                         }
                         Menu {
                             NoteActions(store: store, note: note)
                             if note.trashed {
-                                Button("Delete permanently…", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                                Button("Delete permanently", systemImage: "trash", role: .destructive) { confirmDelete = true }
                             } else {
-                                if canEdit || (canRead && note.htmlFilename != nil) {
+                                if canvasPath == nil && (canEdit || (canRead && note.htmlFilename != nil)) {
                                     Button("Find in note", systemImage: "magnifyingglass") { findRequest += 1 }
                                 }
                                 if note.encrypted && canRead {
                                     Button("Lock note", systemImage: "lock") { lock() }
-                                    Button("Remove password…", systemImage: "lock.open") { confirmUnprotect = true }
+                                    Button("Remove password", systemImage: "lock.open") { confirmUnprotect = true }
                                 } else if !note.encrypted && canEdit {
-                                    Button("Lock note…", systemImage: "lock") { showPassword = true }
+                                    Button("Lock note", systemImage: "lock") { showPassword = true }
+                                }
+                                if canRead && (store.canAddFiles(to: note) || !note.attachmentLinks(in: visibleBody).isEmpty) {
+                                    Button("Attachments", systemImage: "paperclip") { showAttachments = true }
                                 }
                                 Divider()
                                 if note.htmlFilename == nil {
@@ -200,6 +228,10 @@ struct NoteDetailView: View {
                 }
             } else { ContentUnavailableView("Note unavailable", systemImage: "note.text", description: Text("This note may have been deleted on another device.")) }
         }.background(palette.paper)
+            .fullScreenCover(item: $drawingPreview) { DrawingPreviewView(image: $0.image) }
+            .sheet(isPresented: $showAttachments) {
+                NoteAttachmentsView(store: store, noteID: id, unlocked: unlocked)
+            }
             .onDisappear { store.checkAttachments(id, unlocked: unlocked); lock(); store.flush() }
             .onChange(of: scenePhase) { _, phase in if phase == .background { store.checkAttachments(id, unlocked: unlocked); lock(); store.flush() } }
     }
@@ -208,6 +240,7 @@ struct NoteDetailView: View {
         if unlocked != nil {
             findRequest = 0
             titlePinned = false
+            showAttachments = false
         }
         unlocked = nil
         showPassword = false
@@ -225,6 +258,136 @@ struct NoteDetailView: View {
     }
 }
 
+private struct NoteAttachmentsView: View {
+    let store: LibraryStore
+    let noteID: String
+    let unlocked: UnlockedNote?
+    @Environment(\.dismiss) private var dismiss
+    @State private var importing = false
+    @State private var importingFile = false
+    @State private var previewURL: URL?
+    @State private var exportURL: URL?
+    @State private var exporting = false
+    @State private var error: String?
+
+    private var files: [NoteAttachmentLink] {
+        guard let note = store.note(noteID), !note.trashed else { return [] }
+        if !note.encrypted { return note.attachmentLinks(in: note.body) }
+        guard let unlocked, unlocked.cipher == note.cipher else { return [] }
+        return note.attachmentLinks(in: unlocked.body)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if files.isEmpty {
+                    ContentUnavailableView("No attachments", systemImage: "paperclip")
+                }
+                ForEach(files) { file in
+                    HStack {
+                        Button { open(file) } label: {
+                            Label(file.name, systemImage: "doc")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        Button("Save \(file.name) to Files", systemImage: "square.and.arrow.down") { export(file) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+                if importingFile { ProgressView("Adding file…") }
+            }
+            .navigationTitle("Attachments")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                if let note = store.note(noteID), store.canAddFiles(to: note) {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Add file", systemImage: "plus") { importing = true }
+                            .disabled(importingFile)
+                    }
+                }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+                importingFile = true
+                Task {
+                    defer { importingFile = false }
+                    do { try await store.attachFile(result.get(), to: noteID) }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+            .quickLookPreview($previewURL)
+            .sheet(isPresented: $exporting, onDismiss: clearExport) {
+                if let exportURL { AttachmentFileExporter(url: exportURL) { exporting = false } }
+            }
+            .alert("Attachment", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(error ?? "") }
+        }
+    }
+
+    private func localURL(_ file: NoteAttachmentLink) throws -> URL {
+        guard files.contains(where: { $0.path == file.path })
+        else { throw LibraryError.invalidAttachment }
+        do { return try NoteAttachments.localFile(file.path, in: store.directory) }
+        catch { throw CloudFailure(message: "This attachment is not available on this device.") }
+    }
+
+    private func open(_ file: NoteAttachmentLink) {
+        do {
+            let url = try localURL(file)
+            guard QLPreviewController.canPreview(url as NSURL)
+            else { throw CloudFailure(message: "This file cannot be previewed. Use Save to Files to open it in another app.") }
+            previewURL = url
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func export(_ file: NoteAttachmentLink) {
+        do {
+            let source = try localURL(file)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let target = folder.appendingPathComponent(file.exportName)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            do { try FileManager.default.copyItem(at: source, to: target) }
+            catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+            exportURL = target
+            exporting = true
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func clearExport() {
+        if let exportURL { try? FileManager.default.removeItem(at: exportURL.deletingLastPathComponent()) }
+        exportURL = nil
+    }
+}
+
+private struct AttachmentFileExporter: UIViewControllerRepresentable {
+    let url: URL
+    let finish: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: () -> Void
+        init(finish: @escaping () -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish() }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
+    }
+}
+
 struct MarkdownEditor: UIViewRepresentable {
     @Environment(\.notePalette) private var palette
     @Binding var text: String
@@ -238,6 +401,7 @@ struct MarkdownEditor: UIViewRepresentable {
     let noteID: String
     let allowsImageInsertion: Bool
     let followLink: (Markdown.Link) -> Void
+    let openDrawing: (UIImage) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> MarkdownEditorContainer {
         let container = MarkdownEditorContainer()
@@ -303,7 +467,7 @@ struct MarkdownEditor: UIViewRepresentable {
             do {
                 let path = try parent.store.saveImage(image, to: parent.noteID, asPNG: true)
                 view.insertText("\n\n![Image](\(path))\n\n")
-                parent.store.syncAfterImageInsertion()
+                parent.store.syncAfterAttachmentInsertion()
             } catch {
                 parent.store.errorMessage = "Could not paste the image: \(error.localizedDescription)"
             }
@@ -331,7 +495,7 @@ struct MarkdownEditor: UIViewRepresentable {
                                 throw NoteImageError.unreadable
                             }
                             let path = try store.addImage(image, to: noteID)
-                            store.syncAfterImageInsertion()
+                            store.syncAfterAttachmentInsertion()
                             if self?.parent.noteID == noteID { self?.addedImagePath = path }
                         } catch {
                             store.errorMessage = "Could not add the image: \(error.localizedDescription)"
@@ -547,7 +711,8 @@ struct MarkdownEditor: UIViewRepresentable {
                     content = AnyView(Text(block.text).font(.system(.footnote, design: .monospaced)))
                 }
             } else {
-                content = AnyView(MarkdownView(bodyText: "", store: parent.store, fontSize: size, embeddedBlock: block)
+                content = AnyView(MarkdownView(bodyText: "", store: parent.store, fontSize: size, embeddedBlock: block,
+                                               openDrawing: parent.openDrawing)
                     .environment(\.openURL, OpenURLAction { [weak self] url in
                         guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value else { return .systemAction }
                         switch url.scheme {
@@ -560,6 +725,7 @@ struct MarkdownEditor: UIViewRepresentable {
             }
             let interactive: AnyView
             if case .table = block.kind { interactive = content }
+            else if case .image(let path) = block.kind, path.hasSuffix(".excalidraw.png") { interactive = content }
             else {
                 interactive = AnyView(content.contentShape(Rectangle()).onTapGesture { [weak self] in
                     self?.placeCaret(at: range.location)

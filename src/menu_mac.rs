@@ -135,8 +135,8 @@ fn make_item(
     };
     item.setTag(tag);
     let mask = match spec.mods {
-        // Route ⌘V through the menu so egui's text-only paste cannot swallow image pastes.
-        Mods::Cmd if matches!(spec.ev, MenuEvent::Paste) => NSEventModifierFlags::Command,
+        // The menu routes clipboard commands to the focused editor, including image pastes.
+        Mods::Cmd if spec.ev.clipboard_selector().is_some() => NSEventModifierFlags::Command,
         Mods::Cmd | Mods::Plain => NSEventModifierFlags::empty(),
         Mods::ShiftCmd => NSEventModifierFlags::Shift | NSEventModifierFlags::Command,
         Mods::CtrlCmd => NSEventModifierFlags::Control | NSEventModifierFlags::Command,
@@ -260,7 +260,7 @@ pub fn install(ctx: &egui::Context) {
     // The app menu: the first item of the main menu carries the app submenu.
     let (app_menu, app_item) = submenu(mtm, "Boar");
     add(mtm, &app_menu, &mut flat, act("About Boar Note", "", Mods::Plain, Action::About), &target);
-    add(mtm, &app_menu, &mut flat, act("Preferences…", ",", Mods::Cmd, Action::Prefs), &target);
+    add(mtm, &app_menu, &mut flat, act("Preferences", ",", Mods::Cmd, Action::Prefs), &target);
     add(mtm, &app_menu, &mut flat, act("Quit Boar", "q", Mods::Cmd, Action::Quit), &target);
     separator(mtm, &app_menu);
     app_menu.addItem(&system_item(mtm, "Hide Boar", sel!(hide:), "h"));
@@ -276,11 +276,11 @@ pub fn install(ctx: &egui::Context) {
         vec![
             act("New Note", "n", Mods::Cmd, Action::NewNote),
             act("New Tag", "n", Mods::ShiftCmd, Action::NewTag),
-            act("Quick Open…", "o", Mods::Cmd, Action::QuickOpen),
-            act("Import Notes or Backup…", "", Mods::Plain, Action::Import),
-            act("Add Files…", "", Mods::Plain, Action::AttachFile),
-            act("Export Note…", "e", Mods::ShiftCmd, Action::ExportNote),
-            act("Backup Notes…", "b", Mods::ShiftCmd, Action::Backup),
+            act("Quick Open", "o", Mods::Cmd, Action::QuickOpen),
+            act("Import Notes or Backup", "", Mods::Plain, Action::Import),
+            act("Add Files", "", Mods::Plain, Action::AttachFile),
+            act("Export Note", "e", Mods::ShiftCmd, Action::ExportNote),
+            act("Backup Notes", "b", Mods::ShiftCmd, Action::Backup),
         ],
         &target,
     );
@@ -330,9 +330,9 @@ pub fn install(ctx: &egui::Context) {
         &menu,
         &mut flat,
         vec![
-            act("Find…", "f", Mods::Cmd, Action::Find),
+            act("Find", "f", Mods::Cmd, Action::Find),
             act(
-                "Find and Replace…",
+                "Find and Replace",
                 "f",
                 Mods::ShiftCmd,
                 Action::FindReplace,
@@ -554,7 +554,7 @@ pub fn install(ctx: &egui::Context) {
         );
     }
     separator(mtm, &theme_menu);
-    add(mtm, &theme_menu, &mut flat, act("Theme Settings…", "", Mods::Plain, Action::ThemeSettings), &target);
+    add(mtm, &theme_menu, &mut flat, act("Theme Settings", "", Mods::Plain, Action::ThemeSettings), &target);
     menu.addItem(&theme_item);
     // Text Size submenu.
     let (size_menu, size_item) = submenu(mtm, "Text Size");
@@ -591,7 +591,7 @@ pub fn install(ctx: &egui::Context) {
         &mut flat,
         vec![
             act("Sync Now", "", Mods::Plain, Action::SyncNow),
-            act("Sync Settings…", "", Mods::Plain, Action::SyncSettings),
+            act("Sync Settings", "", Mods::Plain, Action::SyncSettings),
         ],
         &target,
     );
@@ -632,10 +632,20 @@ pub fn install(ctx: &egui::Context) {
 
 /// Hand the menu's events to the app, and inject clipboard and undo events
 /// into egui's input for the focused text field.
-pub fn poll(ctx: &egui::Context, actions: &mut Vec<Action>) {
+pub fn poll(
+    ctx: &egui::Context,
+    actions: &mut Vec<Action>,
+    #[cfg(feature = "excalidraw")] drawing: Option<&crate::drawing::Drawing>,
+) {
     let Some(rx) = RX.get() else { return };
     let rx = rx.lock().unwrap();
     while let Ok(ev) = rx.try_recv() {
+        #[cfg(feature = "excalidraw")]
+        if ev.clipboard_selector().is_some_and(|selector| {
+            drawing.is_some_and(|drawing| drawing.perform_clipboard_action(selector))
+        }) {
+            continue;
+        }
         match ev {
             MenuEvent::Action(a) => actions.push(a),
             MenuEvent::Copy => push_event(ctx, egui::Event::Copy),
@@ -648,6 +658,17 @@ pub fn poll(ctx: &egui::Context, actions: &mut Vec<Action>) {
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             ),
             MenuEvent::SelectAll => key_event(ctx, egui::Key::A, egui::Modifiers::COMMAND),
+        }
+    }
+}
+
+impl MenuEvent {
+    fn clipboard_selector(&self) -> Option<Sel> {
+        match self {
+            Self::Copy => Some(sel!(copy:)),
+            Self::Cut => Some(sel!(cut:)),
+            Self::Paste => Some(sel!(paste:)),
+            _ => None,
         }
     }
 }

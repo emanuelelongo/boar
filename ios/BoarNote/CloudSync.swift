@@ -136,6 +136,13 @@ final class CloudSync: NSObject, ASWebAuthenticationPresentationContextProviding
 
     func restoreCredentials() {
         guard saved == nil, !busy else { return }
+        #if targetEnvironment(simulator)
+        if CommandLine.arguments.contains("--ui-test"), CommandLine.arguments.contains("--ui-test-sync-error") {
+            hasSyncError = workspaceID == Workspace.defaultID
+            message = hasSyncError ? "Network unavailable" : "Not connected"
+            return
+        }
+        #endif
         var query = keychainQuery
         query[kSecReturnData as String] = true
         var item: CFTypeRef?

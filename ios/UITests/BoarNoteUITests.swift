@@ -131,7 +131,7 @@ final class BoarNoteUITests: XCTestCase {
         let workspaces = app.buttons["Workspaces"]
         XCTAssertTrue(workspaces.waitForExistence(timeout: 5))
         workspaces.tap()
-        app.buttons["Open from Cloud…"].tap()
+        app.buttons["Open from Cloud"].tap()
         let delete = app.buttons["Delete Default from iCloud"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         let local = app.buttons["Default, On this device"]
@@ -171,9 +171,9 @@ final class BoarNoteUITests: XCTestCase {
         let manage = app.buttons["Workspaces"]
         XCTAssertTrue(manage.waitForExistence(timeout: 5))
         manage.tap()
-        XCTAssertFalse(app.buttons["Export workspace…"].exists)
-        XCTAssertFalse(app.buttons["Delete workspace…"].exists)
-        let openFromCloud = app.buttons["Open from Cloud…"]
+        XCTAssertFalse(app.buttons["Export workspace"].exists)
+        XCTAssertFalse(app.buttons["Delete workspace"].exists)
+        let openFromCloud = app.buttons["Open from Cloud"]
         XCTAssertTrue(openFromCloud.waitForExistence(timeout: 5))
         openFromCloud.tap()
         XCTAssertTrue(app.navigationBars["Open from Cloud"].waitForExistence(timeout: 5))
@@ -195,7 +195,7 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
         name.typeText("Research")
-        XCTAssertTrue(app.buttons["Open from Cloud…"].exists)
+        XCTAssertTrue(app.buttons["Open from Cloud"].exists)
         XCTAssertFalse(app.textFields["Existing workspace ID (optional)"].exists)
         app.buttons["Create workspace"].tap()
         XCTAssertTrue(app.staticTexts["No notes here"].waitForExistence(timeout: 8))
@@ -208,8 +208,8 @@ final class BoarNoteUITests: XCTestCase {
         sync.tap()
         XCTAssertTrue(app.navigationBars["Workspace Sync"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Research"].exists)
-        XCTAssertTrue(app.buttons["Export workspace…"].exists)
-        XCTAssertTrue(app.buttons["Delete workspace…"].exists)
+        XCTAssertTrue(app.buttons["Export workspace"].exists)
+        XCTAssertTrue(app.buttons["Delete workspace"].exists)
         app.buttons["Done"].tap()
         defaultWorkspace.tap()
         XCTAssertTrue(app.staticTexts["Welcome to Boar Note for iOS"].waitForExistence(timeout: 8))
@@ -262,16 +262,38 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
         sync.tap()
-        let delete = app.buttons["Delete workspace…"]
+        let delete = app.buttons["Delete workspace"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
-        let confirmDelete = app.buttons["Delete workspace"]
+        let confirmDelete = app.sheets["Delete workspace?"].buttons["Delete workspace"]
         XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5))
         confirmDelete.tap()
         XCTAssertTrue(app.staticTexts["Welcome to Boar Note for iOS"].waitForExistence(timeout: 8))
         app.buttons["Show sidebar"].tap()
         XCTAssertTrue(defaultWorkspace.waitForExistence(timeout: 5))
         XCTAssertFalse(research.exists)
+    }
+
+    func testSettingsReportsSyncError() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-test", "--ui-test-reset", "--ui-test-sync-error", "--sidebar"]
+        app.launch()
+        let settings = app.buttons["Settings"]
+        let defaultWorkspace = app.buttons["workspace-default"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(settings.value as? String, "Sync error")
+        XCTAssertEqual(defaultWorkspace.value as? String, "Sync error")
+        settings.tap()
+        XCTAssertTrue(app.buttons["Workspace Sync"].waitForExistence(timeout: 5))
+        app.buttons["Workspaces"].tap()
+        let name = app.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Other workspace")
+        app.buttons["Create workspace"].tap()
+        XCTAssertTrue(app.buttons["Other workspace"].waitForExistence(timeout: 10))
+        XCTAssertEqual(defaultWorkspace.value as? String, "Sync error")
+        XCTAssertNotEqual(settings.value as? String, "Sync error")
     }
 
     func testSidebarGroupsWorkspaceFiltersAndKeepsSettingsAtTheBottom() {
@@ -412,7 +434,7 @@ final class BoarNoteUITests: XCTestCase {
             XCTAssertTrue(select.waitForExistence(timeout: 5))
             if trashed {
                 XCTAssertTrue(app.buttons["Restore from Trash"].exists)
-                XCTAssertTrue(app.buttons["Delete permanently…"].exists)
+                XCTAssertTrue(app.buttons["Delete permanently"].exists)
                 XCTAssertFalse(app.buttons["Duplicate note"].exists)
                 XCTAssertFalse(app.buttons["Pin to top"].exists)
             }
@@ -451,7 +473,7 @@ final class BoarNoteUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Share note"].exists)
         options.tap()
         XCTAssertTrue(app.buttons["Restore from Trash"].exists)
-        XCTAssertTrue(app.buttons["Delete permanently…"].exists)
+        XCTAssertTrue(app.buttons["Delete permanently"].exists)
         XCTAssertFalse(app.buttons["Duplicate note"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.65)).tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -547,7 +569,7 @@ final class BoarNoteUITests: XCTestCase {
         field.typeText("# Brief\n\nPrivate text.")
         app.buttons["Hide keyboard"].tap()
         app.buttons["Note options"].tap()
-        let lock = app.buttons["Lock note…"]
+        let lock = app.buttons["Lock note"]
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
         lock.tap()
         let password = app.secureTextFields["Password"]

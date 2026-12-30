@@ -2,6 +2,8 @@
 
 A local-first Markdown notebook for macOS, Windows, Linux, iPhone and iPad. Write in a live Markdown editor, organize notes with tags and workspaces, and optionally sync through iCloud on Apple devices, Dropbox, or an S3-compatible bucket.
 
+Sketch with the built-in [Excalidraw editor](#excalidraw) on desktop and view your drawings on iPhone and iPad.
+
 [Website](https://boar.0x7f.it/) · [Desktop releases](https://github.com/emanuelelongo/boar/releases) · [iOS and TestFlight](ios/README.md#testflight)
 
 ![Boar Note on macOS showing the library, note list and Markdown editor](docs/screenshots/desktop.png)
@@ -27,7 +29,9 @@ Boar Note stores its library at `~/Library/Application Support/app.Boar.Boar` on
 ## Run
 
 Run `task desktop:run` to launch Boar Note in debug mode or `task desktop:release:run` in release mode.
-Run `task` to list the available commands. With Cargo alone, use the following command.
+Building the desktop app requires Rust, Node.js 22.12 or later, and npm.
+Cargo builds and embeds the Excalidraw editor. Run `task` to list the
+available commands, or launch directly with Cargo.
 
 ```sh
 cargo run --release
@@ -40,7 +44,7 @@ subfolder of its data directory. On macOS that is
 the panic message, source location, and backtrace. Review the report before
 sharing it, since panic messages and backtraces can include local paths.
 
-The window is a three-pane notebook: workspaces, date filters, nested tags and Trash on the left, the note list in the middle with prose previews and relative dates, and a Markdown page on the right. Archive is in the View menu and each note's menu. On macOS, Boar Note uses the system menu bar. On Windows, the menu bar is inside the window. On Linux, press and release **Alt** on its own or press **F10** to show the menu bar. Press **Esc** to hide it. Note bodies are stored as Markdown in Boar Note’s local library. **File → Backup Notes…** makes a portable JSON copy.
+The window is a three-pane notebook: workspaces, date filters, nested tags and Trash on the left, the note list in the middle with prose previews and relative dates, and a Markdown page on the right. Archive is in the View menu and each note's menu. On macOS, Boar Note uses the system menu bar. On Windows, the menu bar is inside the window. On Linux, press and release **Alt** on its own or press **F10** to show the menu bar. Press **Esc** to hide it. Note bodies are stored as Markdown in Boar Note’s local library. **File → Backup Notes** makes a portable JSON copy.
 
 ## Note links
 
@@ -149,6 +153,8 @@ they are not already on this device.
 
 Each newly added attachment belongs to its note. Duplicating the note copies
 its attachments. Trashed notes keep their files until permanent deletion.
+On desktop, click a linked file or its name under **Information → Attachments**
+to open it. Use the download button beside an attachment to save a copy elsewhere.
 When an attachment is removed from the text, opening or closing the note starts
 a 24-hour grace period. A later check reclaims it if the reference is still
 gone. With sync enabled, the next successful sync confirms the note revision
@@ -165,7 +171,7 @@ Default contains the Welcome Note and stays available on every device. Editor
 and theme preferences apply across workspaces. Open Settings with the gear to manage
 workspaces and synchronization.
 
-To open a workspace on another device, choose **Open from Cloud…** in
+To open a workspace on another device, choose **Open from Cloud** in
 **Settings → Workspaces**, choose its cloud provider and select the workspace
 by name. Linked workspaces synchronize
 periodically while Boar Note is open, including when another workspace is
@@ -184,12 +190,12 @@ folder path as it appears in your Dropbox account.
 
 On macOS, iPhone, and iPad, choose **iCloud** to sync with the Apple Account
 already signed in on the device. In the workspace's sync settings, choose
-**Share workspace…** to privately invite collaborators with editing access.
+**Share workspace** to privately invite collaborators with editing access.
 Recipients can open the invitation directly or paste it into **Workspaces →
-Open from Cloud…** after selecting iCloud.
+Open from Cloud** after selecting iCloud.
 
 On macOS, iPhone, and iPad, owners can use **Delete from iCloud** beside a workspace in
-**Open from Cloud…** to permanently remove its cloud copy and end sharing.
+**Open from Cloud** to permanently remove its cloud copy and end sharing.
 Device copies remain available. Disconnect the workspace on devices running
 earlier versions of Boar Note first, since those versions can recreate a
 missing cloud workspace during automatic sync.
@@ -265,6 +271,28 @@ theme or opens an existing custom theme. Set its name and Light or Dark
 appearance, then adjust eight base colors. Related colors update as you edit.
 **Advanced** exposes the derived colors, and the editor flags low contrast on
 common surfaces. **Delete** is available for custom themes.
+
+## Excalidraw
+
+![A standalone Excalidraw drawing open for editing in Boar Note on macOS](docs/screenshots/excalidraw-desktop.png)
+
+The editor is available by default on desktop. On Linux, run Boar Note in an
+X11 session to edit drawings. Building on Linux requires the GTK 3 and
+WebKitGTK 4.1 development packages. In an editable Markdown note without a password,
+choose **New drawing** in the formatting toolbar or the note's **More** menu.
+Save to insert the preview. Right-click the preview and choose **Open drawing**
+to edit it again.
+
+Use the **New drawing** button beside **New note** to create a note that opens
+directly as a canvas. It saves automatically. On iPhone and iPad, standalone
+drawings open directly in the read-only viewer.
+
+Boar stores the drawing as a PNG with the editable scene embedded, so it travels
+as one note attachment and works offline. On iPhone and iPad, tap the preview
+for pan, pinch zoom, and a minimap that appears when zoomed. Use **Fit drawing**
+to see the whole canvas again.
+
+![An Excalidraw diagram embedded in a Markdown note in Boar Note](docs/screenshots/excalidraw-markdown.png)
 
 ## Useful commands
 

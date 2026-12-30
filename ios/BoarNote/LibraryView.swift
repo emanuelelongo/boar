@@ -19,8 +19,22 @@ struct LibraryView: View {
     @State private var selection: Set<String>?
     @State private var deleteIDs: Set<String> = []
     @State private var confirmDelete = false
+    @State private var renameID: String?
+    @State private var renameTitle = ""
 
     var body: some View {
+        libraryContent
+            .alert("Rename note", isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } }),
+                   presenting: renameID) { id in
+                TextField("Title", text: $renameTitle)
+                Button("Rename") {
+                    if let body = store.note(id)?.bodyWithTitle(renameTitle) { store.setBody(id, body) }
+                }.disabled(renameTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            }
+    }
+
+    private var libraryContent: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 850
             ZStack(alignment: .leading) {
@@ -170,7 +184,7 @@ struct LibraryView: View {
                         }
                         if store.collection == .trash {
                             Divider()
-                            Button("Empty Trash…", systemImage: "trash", role: .destructive) { confirmEmpty = true }
+                            Button("Empty Trash", systemImage: "trash", role: .destructive) { confirmEmpty = true }
                         }
                     } label: {
                         HStack(spacing: 6) { Text(store.collection.title).font(.headline); Image(systemName: "chevron.down").font(.caption.weight(.semibold)) }
@@ -217,9 +231,15 @@ struct LibraryView: View {
                                 if selection == nil {
                                     Button("Select", systemImage: "checkmark.square") { selection = [note.id] }
                                     Divider()
+                                    if note.canEditUnencryptedBody {
+                                        Button("Rename", systemImage: "pencil") {
+                                            renameTitle = note.titleForRename
+                                            renameID = note.id
+                                        }
+                                    }
                                     NoteActions(store: store, note: note)
                                     if note.trashed {
-                                        Button("Delete permanently…", systemImage: "trash", role: .destructive) { confirmPermanentDeletion([note.id]) }
+                                        Button("Delete permanently", systemImage: "trash", role: .destructive) { confirmPermanentDeletion([note.id]) }
                                     }
                                 }
                             }
@@ -330,28 +350,36 @@ struct NoteRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(note.title).font(.system(.headline, design: .rounded)).foregroundStyle(palette.text).lineLimit(2)
-            if !note.excerpt.isEmpty { Text(note.excerpt).font(.body).foregroundStyle(palette.muted).lineLimit(2).lineSpacing(3) }
-            let paths = Array(note.imagePaths.prefix(3))
-            if !paths.isEmpty {
-                HStack(spacing: 9) {
-                    ForEach(paths, id: \.self) { path in
-                        if let url = store.attachment(path), let image = UIImage(contentsOfFile: url.path) {
-                            Image(uiImage: image).resizable().scaledToFill().frame(width: 100, height: 68).clipShape(RoundedRectangle(cornerRadius: 7))
-                        }
-                    }
-                }.padding(.vertical, 3)
+            if DrawingPreview.standalonePath(in: note.body, noteID: note.id) != nil {
+                Text("Excalidraw drawing").font(.body).foregroundStyle(palette.muted)
+            } else {
+                details
             }
-            HStack(spacing: 7) {
-                if note.pinned {
-                    Image(systemName: "pin").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.accent).padding(.trailing, 4)
-                        .accessibilityLabel("Pinned")
-                }
-                if note.encrypted { Image(systemName: "lock").font(.system(size: 15, weight: .medium)).accessibilityLabel("Locked") }
-                if note.modified.timeIntervalSince1970 > 0 {
-                    Text(Date().timeIntervalSince(note.modified) < 60 ? "Just now" : note.modified.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
-                }
-            }.font(.caption).foregroundStyle(palette.muted).padding(.top, 8)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var details: some View {
+        if !note.excerpt.isEmpty { Text(note.excerpt).font(.body).foregroundStyle(palette.muted).lineLimit(2).lineSpacing(3) }
+        let paths = Array(note.imagePaths.prefix(3))
+        if !paths.isEmpty {
+            HStack(spacing: 9) {
+                ForEach(paths, id: \.self) { path in
+                    if let url = store.attachment(path), let image = UIImage(contentsOfFile: url.path) {
+                        Image(uiImage: image).resizable().scaledToFill().frame(width: 100, height: 68).clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+            }.padding(.vertical, 3)
+        }
+        HStack(spacing: 7) {
+            if note.pinned {
+                Image(systemName: "pin").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.accent).padding(.trailing, 4)
+                    .accessibilityLabel("Pinned")
+            }
+            if note.encrypted { Image(systemName: "lock").font(.system(size: 15, weight: .medium)).accessibilityLabel("Locked") }
+            if note.modified.timeIntervalSince1970 > 0 {
+                Text(Date().timeIntervalSince(note.modified) < 60 ? "Just now" : note.modified.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))
+            }
+        }.font(.caption).foregroundStyle(palette.muted).padding(.top, 8)
     }
 }
 
@@ -456,6 +484,7 @@ struct SidebarView: View {
 
     private func workspaceRow(_ workspace: Workspace) -> some View {
         let active = workspace.id == store.workspace.id
+        let syncError = workspaces.hasSyncError(in: workspace)
         return HStack(spacing: 0) {
             Button {
                 if active { select(.notes) }
@@ -470,6 +499,7 @@ struct SidebarView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("workspace-" + workspace.id)
+            .accessibilityValue(syncError ? "Sync error" : "")
             .accessibilityAddTraits(active ? .isSelected : [])
             if active {
                 Button { withAnimation { workspaceExpanded.toggle() } } label: {
@@ -479,9 +509,20 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(workspaceExpanded ? "Collapse workspace" : "Expand workspace")
             }
+            if syncError { syncErrorBadge.padding(.trailing, 12) }
         }
         .background(active && store.collection == .notes ? palette.accent.opacity(0.22) : .clear,
                     in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var syncErrorBadge: some View {
+        Image(systemName: "exclamationmark")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 15, height: 15)
+            .background(Color(red: 0.78, green: 0.15, blue: 0.24), in: Circle())
+            .overlay(Circle().strokeBorder(Color(red: 1, green: 0.60, blue: 0.64), lineWidth: 1))
+            .accessibilityHidden(true)
     }
 
     private func row(_ collection: NoteCollection, label: String? = nil) -> some View {

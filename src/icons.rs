@@ -37,6 +37,8 @@ pub enum Icon {
     Star,
     Link,
     Image,
+    #[cfg(feature = "excalidraw")]
+    Drawing,
     List,
     NumberedList,
     Formatting,
@@ -475,6 +477,24 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 ],
                 thin,
             );
+        }
+        #[cfg(feature = "excalidraw")]
+        Icon::Drawing => {
+            let ctx = painter.ctx();
+            let id = egui::Id::new("excalidraw-icon");
+            let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id))
+                .unwrap_or_else(|| {
+                    // Excalidraw's LogoIcon from @excalidraw/excalidraw 0.18.1 (MIT).
+                    let image = image::load_from_memory(include_bytes!("../assets/Excalidraw.png"))
+                        .expect("bundled Excalidraw icon").into_rgba8();
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width() as usize, image.height() as usize], image.as_raw());
+                    let texture = ctx.load_texture("excalidraw-icon", image, Default::default());
+                    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+                    texture
+                });
+            painter.image(texture.id(), Rect::from_min_max(p(l, t), p(r, b)),
+                Rect::from_min_max(p(0.0, 0.0), p(1.0, 1.0)), color);
         }
         Icon::List => {
             for offset in [-0.23, 0.0, 0.23] {

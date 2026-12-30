@@ -206,7 +206,7 @@ final class LibraryStore {
         note.attachments = [:]
         do {
             for path in original.attachments.keys where NoteAttachments.owner(of: path) == id && original.body.contains(path) {
-                let ext = URL(fileURLWithPath: path).pathExtension
+                let ext = path.hasSuffix(".excalidraw.png") ? "excalidraw.png" : URL(fileURLWithPath: path).pathExtension
                 let newPath = "assets/\(note.id)/\(UUID().uuidString.lowercased()).\(ext)"
                 let destination = directory.appendingPathComponent(newPath)
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -410,7 +410,7 @@ final class LibraryStore {
         return path
     }
 
-    func syncAfterImageInsertion() {
+    func syncAfterAttachmentInsertion() {
         guard automaticSync else { return }
         Task { await syncNow() }
     }
@@ -436,6 +436,53 @@ final class LibraryStore {
         let url = directory.appendingPathComponent(path).standardizedFileURL
         guard url.path.hasPrefix(directory.standardizedFileURL.path + "/") else { return nil }
         return url
+    }
+
+    func canAddFiles(to note: Note) -> Bool {
+        !loadFailed && !removed && note.canEditUnencryptedBody
+            && DrawingPreview.standalonePath(in: note.body, noteID: note.id) == nil
+    }
+
+    func attachFile(_ source: URL, to id: String) async throws {
+        guard let note = note(id), canAddFiles(to: note) else {
+            throw CloudFailure(message: "This note can no longer accept files.")
+        }
+        let name = source.lastPathComponent
+        let ext = source.pathExtension.lowercased()
+        let suffix = !ext.isEmpty && ext.utf8.count <= 32 && ext.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber)
+        } ? ext : "bin"
+        let path = "assets/\(id)/\(UUID().uuidString.lowercased()).\(suffix)"
+        guard NoteAttachments.owner(of: path) == id else { throw LibraryError.invalidAttachment }
+        let root = directory
+        try await Task.detached {
+            let access = source.startAccessingSecurityScopedResource()
+            defer { if access { source.stopAccessingSecurityScopedResource() } }
+            let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true
+            else { throw CloudFailure(message: "Choose an individual file.") }
+            let target = root.appendingPathComponent(path)
+            _ = try NoteAttachments.checkedURL(path, in: root)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let checked = try NoteAttachments.checkedURL(path, in: root) else { throw LibraryError.invalidAttachment }
+            let temporary = checked.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            try FileManager.default.copyItem(at: source, to: temporary)
+            try FileManager.default.moveItem(at: temporary, to: checked)
+        }.value
+        guard let current = self.note(id), canAddFiles(to: current) else {
+            try? NoteAttachments.remove(path, in: root)
+            throw CloudFailure(message: "This note can no longer accept files.")
+        }
+        let label = name.components(separatedBy: .newlines).joined(separator: " ")
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        update(id) {
+            $0.body += "\n\n[\(label)](\(path))\n"
+            $0.attachments[path] = NoteAttachment()
+        }
+        syncAfterAttachmentInsertion()
     }
 }
 
@@ -524,6 +571,7 @@ final class WorkspaceManager {
     private(set) var store: LibraryStore
     private var libraries: [String: LibraryStore] = [:]
     private var syncingInactive = false
+    func hasSyncError(in workspace: Workspace) -> Bool { libraries[workspace.id]?.drive.hasSyncError == true }
 
     init() {
         let test = CommandLine.arguments.contains("--ui-test")

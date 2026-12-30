@@ -141,6 +141,7 @@ pub enum Dialog {
         password: String,
         error: String,
     },
+    RenameNote { note_id: String, title: String, select_all: bool },
     RenameTag {
         old: String,
         new: String,
@@ -176,9 +177,16 @@ pub enum Action {
     Backup,
     Import,
     AttachFile,
+    OpenAttachment(String),
+    SaveAttachment { path: String, name: String },
+    #[cfg(feature = "excalidraw")]
+    InsertDrawing,
+    #[cfg(feature = "excalidraw")]
+    NewDrawing,
     EmptyTrash,
     Quit,
     Duplicate,
+    RenameNote(String),
     CopyLink,
     MoveTrash,
     Restore,
@@ -249,6 +257,7 @@ struct RowData {
     id: String,
     title: String,
     excerpt: String,
+    standalone_drawing: bool,
     date: String,
     pinned: bool,
     archived: bool,
@@ -257,6 +266,26 @@ struct RowData {
     imported_html: bool,
     tags: Vec<String>,
     todo: (usize, usize),
+}
+
+impl From<&Note> for RowData {
+    fn from(note: &Note) -> Self {
+        let standalone_drawing = note.standalone_drawing_path().is_some();
+        Self {
+            id: note.id.clone(),
+            title: note.title(),
+            excerpt: if standalone_drawing { "Excalidraw drawing".into() } else { note.excerpt() },
+            standalone_drawing,
+            date: model::format_short_date(note.modified),
+            pinned: note.pinned,
+            archived: note.archived,
+            trashed: note.trashed,
+            read_only: note.is_read_only(),
+            imported_html: note.is_imported_html(),
+            tags: note.tags(),
+            todo: note.todo_counts(),
+        }
+    }
 }
 
 pub struct ShotState {
@@ -477,11 +506,16 @@ pub struct BoarNoteApp {
     cloud_connect: Option<CloudJob<(sync::Connection, Option<String>)>>,
     sync_workers: HashMap<String, WorkspaceSync>,
     sync_caches: HashMap<String, sync::SyncCache>,
+    inactive_sync_errors: HashSet<String>,
     sync_attempts: HashMap<String, Instant>,
     background_check: Option<Instant>,
     attachment_selection: Option<(String, bool)>,
     attachment_scans: Option<(mpsc::Sender<crate::attachments::Scan>, mpsc::Receiver<crate::attachments::Scan>)>,
     attachment_cleanup: AttachmentCleanup,
+    #[cfg(feature = "excalidraw")]
+    drawing: Option<crate::drawing::Drawing>,
+    #[cfg(feature = "excalidraw")]
+    suspended_drawing: Option<crate::drawing::Drawing>,
     s3_keys: crate::s3::Keys,
     pub saving_enabled: bool,
     pub shot: Option<ShotState>,
@@ -522,6 +556,11 @@ impl BoarNoteApp {
         );
         let seeded = shot.is_some();
         let workspaces = if seeded { model::Workspaces::default() } else { model::Workspaces::load() };
+        let inactive_sync_errors = workspaces.entries.iter()
+            .filter(|workspace| workspace.id != workspaces.active
+                && !model::load_workspace_sync_settings(&workspace.id).last_message.is_empty())
+            .map(|workspace| workspace.id.clone())
+            .collect();
         model::set_workspace(&workspaces.active);
         let mut store = Store::load_or_seed(seeded);
         if !seeded {
@@ -606,10 +645,15 @@ impl BoarNoteApp {
             cloud_connect: None,
             sync_workers: HashMap::new(),
             sync_caches: HashMap::new(),
+            inactive_sync_errors,
             sync_attempts: HashMap::new(),
             background_check: None,
             attachment_selection: None,
             attachment_scans: None,
+            #[cfg(feature = "excalidraw")]
+            drawing: None,
+            #[cfg(feature = "excalidraw")]
+            suspended_drawing: None,
             attachment_cleanup: Default::default(),
             s3_keys: crate::s3::Keys::default(),
             saving_enabled: !seeded,
@@ -1031,12 +1075,7 @@ impl BoarNoteApp {
             {
                 return true;
             }
-            let file = model::expand_tilde(&path);
-            let file = if file.is_file() {
-                file
-            } else {
-                model::data_dir().join(&path)
-            };
+            let file = crate::attachments::resolve(&path);
             if !file.is_file() {
                 continue;
             }
@@ -1079,19 +1118,7 @@ impl BoarNoteApp {
         self.filtered_ids()
             .into_iter()
             .filter_map(|id| self.store.notes.iter().find(|n| n.id == id))
-            .map(|n| RowData {
-                id: n.id.clone(),
-                title: n.title(),
-                excerpt: n.excerpt(),
-                date: model::format_short_date(n.modified),
-                pinned: n.pinned,
-                archived: n.archived,
-                trashed: n.trashed,
-                read_only: n.is_read_only(),
-                imported_html: n.is_imported_html(),
-                tags: n.tags(),
-                todo: n.todo_counts(),
-            })
+            .map(RowData::from)
             .collect()
     }
 
@@ -1479,6 +1506,10 @@ impl BoarNoteApp {
         self.sync_workers.contains_key(&self.workspaces.active)
     }
 
+    fn current_workspace_has_sync_error(&self) -> bool {
+        !self.store.settings.sync.last_message.is_empty()
+    }
+
     fn start_sync(&mut self, manual: bool, ctx: &egui::Context) {
         if self.syncing_current_workspace() || self.cloud_open.deleting.as_deref() == Some(&self.workspaces.active) {
             return;
@@ -1587,6 +1618,11 @@ impl BoarNoteApp {
                     &mut settings,
                 )) {
                     settings.last_message = error;
+                }
+                if settings.last_message.is_empty() {
+                    self.inactive_sync_errors.remove(&id);
+                } else {
+                    self.inactive_sync_errors.insert(id.clone());
                 }
                 if let Err(error) = model::save_workspace_sync_settings(&id, &settings) {
                     eprintln!("Could not save workspace sync status: {error}");
@@ -1926,7 +1962,7 @@ impl BoarNoteApp {
                         ui.colored_label(ui.visuals().error_fg_color, &dialog.error);
                     }
                     ui.horizontal(|ui| {
-                        browse = ui.button("Browse…").clicked();
+                        browse = ui.button("Browse").clicked();
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             submit = ui.add_enabled(!dialog.path.trim().is_empty(), settings_primary(p, "Import")).clicked();
                             cancel = ui.button("Cancel").clicked();
@@ -1983,7 +2019,11 @@ impl BoarNoteApp {
         for path in paths {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("attachment");
             let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-            let suffix = if !ext.is_empty() && ext.bytes().all(|c| c.is_ascii_alphanumeric()) { ext.as_str() } else { "bin" };
+            let suffix = if name.ends_with(".excalidraw.png") {
+                "excalidraw.png"
+            } else if !ext.is_empty() && ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                ext.as_str()
+            } else { "bin" };
             let result = crate::attachments::import(&model::data_dir(), &path, &id, suffix);
             let target = match result {
                 Ok(target) => target,
@@ -2011,6 +2051,405 @@ impl BoarNoteApp {
             self.mark_dirty();
             self.toast("Attachment added");
         }
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn open_drawing(&mut self, source: Option<String>) -> Result<(), String> {
+        if self.drawing.is_some() {
+            return Err("Return to the note with the open drawing first.".into());
+        }
+        let note = self.selected_note().ok_or("Select a note first.")?;
+        if note.encrypted || note.trashed || note.is_read_only() {
+            return Err("This note cannot be used to edit a drawing.".into());
+        }
+        let canvas = note.standalone_drawing_path();
+        let standalone = canvas.is_some();
+        if !standalone && self.suspended_drawing.is_some() {
+            return Err("Return to the note with the open drawing first.".into());
+        }
+        let source = if let Some(path) = canvas {
+            (!path.is_empty()).then(|| path.to_owned())
+        } else {
+            source
+        };
+        let cursor = self.folds_by_note.get(&note.id).map_or(self.last_cursor.0, |folds| {
+            crate::fold::project(&note.body, folds).full_char(self.last_cursor.0)
+        });
+        let root = model::data_dir();
+        let input = source.as_deref().map(|path| {
+            if crate::attachments::owner(path) != Some(note.id.as_str())
+                || !path.ends_with(crate::drawing::SUFFIX) || !note.attachments.contains_key(path)
+            {
+                return Err("Invalid drawing attachment.".into());
+            }
+            let size = crate::attachments::size(&root, path).map_err(|error| error.to_string())?;
+            if size == 0 || size > crate::drawing::MAX_BYTES as u64 {
+                return Err("This drawing is missing or is too large.".into());
+            }
+            std::fs::read(root.join(path)).map_err(|error| error.to_string())
+        }).transpose()?;
+        self.drawing = Some(crate::drawing::Drawing::new(
+            self.workspaces.active.clone(), note.id.clone(), source, input, standalone, (cursor, note.modified),
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn save_drawing(&mut self, drawing: &mut crate::drawing::Drawing, message: &str) -> Result<(), String> {
+        use std::io::Write;
+        let note = self.store.note_mut(&drawing.note)
+            .filter(|note| self.workspaces.active == drawing.workspace
+                && !note.trashed && !note.encrypted && !note.is_read_only())
+            .ok_or("Return to the original workspace and make sure the note is editable.")?;
+        let previous = drawing.source.as_deref().unwrap_or("");
+        if (drawing.standalone && note.standalone_drawing_path() != Some(previous))
+            || (!drawing.standalone && !previous.is_empty() && !note.body.contains(&format!("]({previous})")))
+        {
+            return Err("This drawing changed while it was open.".into());
+        }
+        let path = if drawing.standalone && message == "empty" {
+            None
+        } else {
+            let png = crate::drawing::decode_png(message)?;
+            let mut file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+            file.write_all(&png).map_err(|error| error.to_string())?;
+            let path = crate::attachments::import(&model::data_dir(), file.path(), &note.id, crate::drawing::SUFFIX)?;
+            note.attachments.insert(path.clone(), Default::default());
+            Some(path)
+        };
+        let target = path.as_deref().unwrap_or("");
+        if drawing.standalone {
+            note.body = note.body.replace(&format!("![Drawing canvas]({previous})"), &format!("![Drawing canvas]({target})"));
+        } else if drawing.source.is_some() {
+            note.body = note.body.replace(&format!("]({previous})"), &format!("]({target})"));
+        } else {
+            let (cursor, revision) = drawing.insertion;
+            let at = if revision == note.modified { char_to_byte(&note.body, cursor) } else { note.body.len() };
+            note.body.insert_str(at, &format!("\n\n![Excalidraw drawing]({target})\n\n"));
+        }
+        drawing.source = path;
+        note.touch();
+        self.mark_dirty();
+        Ok(())
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn create_drawing_note(&mut self) {
+        self.create_note();
+        if let Some(note) = self.selected_note_mut() {
+            note.body = crate::drawing::EMPTY_NOTE.into();
+        }
+        self.focus_editor = false;
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn request_new_drawing(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        use crate::drawing::{DrawingAfter, Exit};
+        if let Some(drawing) = self.drawing.as_mut().filter(|drawing| drawing.standalone) {
+            drawing.exit_after_save(Exit::NewDrawing);
+            return Ok(());
+        }
+        self.request_drawing_exit(DrawingAfter::NewDrawing, ctx)
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn request_drawing_exit(&mut self, after: crate::drawing::DrawingAfter, ctx: &egui::Context) -> Result<(), String> {
+        use crate::drawing::DrawingPrompt;
+        if self.drawing.is_none() {
+            self.drawing = self.suspended_drawing.take();
+        }
+        let Some(drawing) = &self.drawing else {
+            self.finish_drawing_exit(after, ctx);
+            return Ok(());
+        };
+        if drawing.prompt.is_some() { return Ok(()); }
+        if !drawing.dirty && !drawing.failed && !drawing.standalone {
+            self.finish_drawing_exit(after, ctx);
+            return Ok(());
+        }
+        let id = drawing.note.clone();
+        let workspace = drawing.workspace.clone();
+        let previous = self.note_location();
+        if !self.open_workspace_with_note(&workspace, Some(&id))? {
+            return Err("The note with the open drawing is unavailable.".into());
+        }
+        self.collection = Collection::All;
+        self.search.clear();
+        self.note_selection = None;
+        self.activate_note(id);
+        self.record_note_visit(previous);
+        if let Some(drawing) = &mut self.drawing {
+            drawing.prompt = Some(DrawingPrompt::Reveal(after));
+        }
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn finish_drawing_exit(&mut self, after: crate::drawing::DrawingAfter, ctx: &egui::Context) {
+        use crate::drawing::DrawingAfter;
+        if let Some(drawing) = self.drawing.take() { drawing.focus_note(); }
+        match after {
+            DrawingAfter::Note => {}
+            DrawingAfter::NewDrawing => self.create_drawing_note(),
+            DrawingAfter::App => {
+                if self.suspended_drawing.is_some() {
+                    if let Err(error) = self.request_drawing_exit(after, ctx) { self.toast(error); }
+                    return;
+                }
+                if self.dirty { self.save_now(); }
+                if !self.dirty || !self.saving_enabled {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn confirm_drawing_exit(&mut self, ctx: &egui::Context) {
+        use crate::drawing::DrawingPrompt;
+        let Some(drawing) = &mut self.drawing else { return; };
+        let after = match drawing.prompt {
+            Some(DrawingPrompt::Reveal(after)) => {
+                // Present the selected canvas before blocking for the native dialog.
+                drawing.prompt = Some(DrawingPrompt::Confirm(after));
+                ctx.request_repaint();
+                return;
+            }
+            Some(DrawingPrompt::Confirm(after)) => after,
+            _ => return,
+        };
+        const SAVE: &str = "Save";
+        const DISCARD: &str = "Discard";
+        const CANCEL: &str = "Cancel";
+        const MESSAGE: &str = "Save the changes to this drawing?";
+        #[cfg(target_os = "macos")]
+        let choice = {
+            let result = rfd::MessageDialog::new()
+                .set_title("Unsaved drawing")
+                .set_description(MESSAGE)
+                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                    SAVE.into(), DISCARD.into(), CANCEL.into(),
+                )).show();
+            match result {
+                rfd::MessageDialogResult::Custom(label) if label == SAVE => SAVE,
+                rfd::MessageDialogResult::Custom(label) if label == DISCARD => DISCARD,
+                _ => CANCEL,
+            }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let choice = {
+            let modal = egui::Modal::new(egui::Id::new("unsaved-drawing")).show(ctx, |ui| {
+                ui.heading("Unsaved drawing");
+                ui.label(MESSAGE);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    [SAVE, DISCARD, CANCEL].into_iter().find(|label| ui.button(*label).clicked())
+                }).inner
+            });
+            let Some(choice) = modal.inner.or_else(|| modal.should_close().then_some(CANCEL)) else { return; };
+            choice
+        };
+        drawing.prompt = None;
+        match choice {
+            SAVE => match drawing.request_save() {
+                Ok(()) => drawing.prompt = Some(DrawingPrompt::Saving(after)),
+                Err(error) => self.toast(format!("Could not save the drawing: {error}")),
+            },
+            DISCARD => self.finish_drawing_exit(after, ctx),
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn route_drawing_for_selection(&mut self, show_standalone: bool) {
+        if show_standalone && self.suspended_drawing.is_none()
+            && self.drawing.as_ref().is_some_and(|drawing| !drawing.standalone
+                && drawing.prompt.is_none()
+                && (self.selected.as_ref() != Some(&drawing.note) || self.workspaces.active != drawing.workspace))
+        {
+            if let Some(drawing) = self.drawing.take() {
+                drawing.hide();
+                self.suspended_drawing = Some(drawing);
+            }
+        } else if !show_standalone && self.drawing.is_none() {
+            self.drawing = self.suspended_drawing.take();
+        }
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn poll_suspended_drawing(&mut self) {
+        let Some(message) = self.suspended_drawing.as_ref().and_then(crate::drawing::Drawing::message) else { return; };
+        if matches!(message.as_str(), "drag-window" | "paste") { return; }
+        let Some(mut drawing) = self.suspended_drawing.take() else { return; };
+        if message == "close" {
+            if !drawing.dirty && !drawing.failed { return; }
+            drawing.prompt = Some(crate::drawing::DrawingPrompt::Reveal(crate::drawing::DrawingAfter::Note));
+        } else if matches!(message.as_str(), "dirty" | "clean") {
+            drawing.dirty = message == "dirty";
+        } else if message == "save-error" {
+            drawing.failed = true;
+        } else {
+            match self.save_drawing(&mut drawing, &message) {
+                Ok(()) => {
+                    self.toast("Drawing saved");
+                    return;
+                }
+                Err(error) => {
+                    drawing.failed = true;
+                    drawing.save_failed(&error);
+                }
+            }
+        }
+        self.suspended_drawing = Some(drawing);
+    }
+
+    #[cfg(feature = "excalidraw")]
+    fn drawing_panel(&mut self, ctx: &egui::Context, frame: &eframe::Frame, palette: &Palette) -> bool {
+        #[cfg(target_os = "linux")]
+        if gtk::is_initialized() {
+            while gtk::events_pending() { gtk::main_iteration_do(false); }
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        use crate::drawing::{DrawingAfter, DrawingPrompt, Exit};
+        self.poll_suspended_drawing();
+        let mut revealed_draft = false;
+        if ctx.input(|input| input.viewport().close_requested()) {
+            if self.drawing.is_none() && self.suspended_drawing.is_none() { return false; }
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if let Some(drawing) = self.drawing.as_mut().filter(|drawing| drawing.standalone && !drawing.failed) {
+                drawing.exit_after_save(Exit::App);
+            } else if let Err(error) = self.request_drawing_exit(DrawingAfter::App, ctx) {
+                self.toast(error);
+            }
+            if self.drawing.is_none() { return false; }
+        }
+        if let Some(message) = self.drawing.as_ref().and_then(crate::drawing::Drawing::message) {
+            ctx.request_repaint();
+            if message == "flushed" {
+                if let Some(exit) = self.drawing.as_mut().and_then(|drawing| drawing.exit.take()) {
+                    match exit {
+                        Exit::Note => {
+                            if let Some(drawing) = self.drawing.take() { drawing.focus_note(); }
+                        }
+                        Exit::NewDrawing => {
+                            self.drawing = self.suspended_drawing.take();
+                            self.apply_action(Action::NewDrawing, ctx);
+                            revealed_draft = true;
+                        }
+                        Exit::Workspace(id) => {
+                            self.drawing = None;
+                            self.apply_action(Action::OpenWorkspace(id), ctx);
+                        }
+                        Exit::App => {
+                            self.finish_drawing_exit(DrawingAfter::App, ctx);
+                            if self.drawing.is_none() { return false; }
+                            revealed_draft = true;
+                        }
+                    }
+                }
+            } else if message == "drag-window" {
+                if cfg!(target_os = "macos") {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            } else if message == "paste" {
+                #[cfg(target_os = "macos")]
+                if let Some(drawing) = &self.drawing {
+                    drawing.perform_clipboard_action(objc2::sel!(paste:));
+                }
+            } else if matches!(message.as_str(), "dirty" | "clean") {
+                if let Some(drawing) = &mut self.drawing { drawing.dirty = message == "dirty"; }
+            } else if message == "save-error" {
+                if let Some(drawing) = &mut self.drawing {
+                    drawing.failed = true;
+                    drawing.prompt = None;
+                    if let Some(exit) = drawing.exit.take() {
+                        if matches!(exit, Exit::App) {
+                            drawing.prompt = Some(DrawingPrompt::Reveal(DrawingAfter::App));
+                        }
+                        let id = drawing.note.clone();
+                        self.activate_note(id);
+                    }
+                }
+            } else if message == "close" {
+                if let Err(error) = self.request_drawing_exit(DrawingAfter::Note, ctx) { self.toast(error); }
+            } else if let Some(mut drawing) = self.drawing.take() {
+                match self.save_drawing(&mut drawing, &message) {
+                    Ok(()) => {
+                        let after = match drawing.prompt.take() {
+                            Some(DrawingPrompt::Saving(after)) => after,
+                            _ => DrawingAfter::Note,
+                        };
+                        if drawing.standalone {
+                            drawing.failed = false;
+                            drawing.saved();
+                            if after == DrawingAfter::App { drawing.exit_after_save(Exit::App); }
+                            self.drawing = Some(drawing);
+                        } else {
+                            self.drawing = Some(drawing);
+                            self.finish_drawing_exit(after, ctx);
+                            if after == DrawingAfter::App && self.drawing.is_none() { return false; }
+                            self.toast("Drawing saved");
+                        }
+                    }
+                    Err(error) => {
+                        drawing.failed = true;
+                        drawing.prompt = None;
+                        drawing.save_failed(&error);
+                        if drawing.exit.take().is_some() {
+                            self.activate_note(drawing.note.clone());
+                        }
+                        self.drawing = Some(drawing);
+                    }
+                }
+            }
+        }
+        let failed_key = egui::Id::new("drawing-load-failed");
+        let failed = ctx.data(|data| data.get_temp::<String>(failed_key));
+        if failed.is_some() && self.selected != failed {
+            ctx.data_mut(|data| data.remove::<String>(failed_key));
+        }
+        let show_standalone = (failed.is_none() || self.selected != failed)
+            && self.selected_note().is_some_and(|note| !note.encrypted && !note.trashed && !note.is_read_only()
+                && note.standalone_drawing_path()
+                    .is_some_and(|path| path.is_empty() || crate::attachments::resolve(path).is_file()));
+        self.route_drawing_for_selection(show_standalone);
+        if self.drawing.is_none() && show_standalone {
+            if let Err(error) = self.open_drawing(None) {
+                if let Some(id) = self.selected.clone() { ctx.data_mut(|data| data.insert_temp(failed_key, id)); }
+                self.toast(error);
+            }
+        }
+        let Some(drawing) = &mut self.drawing else { return false; };
+        if drawing.workspace != self.workspaces.active || self.selected.as_ref() != Some(&drawing.note) {
+            drawing.hide();
+            if drawing.standalone && drawing.exit.is_none() {
+                drawing.exit_after_save(Exit::Note);
+                ctx.request_repaint();
+            }
+            return false;
+        }
+        let hidden = self.prefs_open || self.export_open || self.quick_open || self.dialog.is_some()
+            || (ctx.any_popup_open() && !note_list_menu_avoids_canvas(ctx, ctx.available_rect().left()));
+        let overlay_prompt = !cfg!(target_os = "macos")
+            && matches!(drawing.prompt, Some(DrawingPrompt::Confirm(_)));
+        let result = egui::CentralPanel::default().frame(Frame::none().fill(palette.bg)).show(ctx, |ui| {
+            if hidden || overlay_prompt {
+                drawing.hide();
+                return Ok(());
+            }
+            drawing.show(frame, ctx, ui.available_rect_before_wrap(), palette.dark)
+        }).inner;
+        if let Err(error) = result {
+            ctx.data_mut(|data| data.insert_temp(failed_key, drawing.note.clone()));
+            self.drawing = None;
+            self.toast(format!("Could not open Excalidraw: {error}"));
+        } else if !hidden && !revealed_draft {
+            self.confirm_drawing_exit(ctx);
+        }
+        true
     }
 
     fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), String> {
@@ -2434,7 +2873,11 @@ impl eframe::App for BoarNoteApp {
         #[cfg(target_os = "macos")]
         {
             menu_mac::set_trash_context(self.collection == Collection::Trash || self.selected_note().is_some_and(|note| note.trashed));
-            menu_mac::poll(ctx, &mut actions);
+            menu_mac::poll(
+                ctx, &mut actions,
+                #[cfg(feature = "excalidraw")]
+                self.drawing.as_ref(),
+            );
         }
 
         let menu_preview = self.shot.is_some()
@@ -2457,7 +2900,11 @@ impl eframe::App for BoarNoteApp {
         if self.show_info && !focus && !self.selected_note().is_some_and(|note| note.trashed) {
             self.info_panel(ctx, &palette, &mut actions);
         }
-        self.editor_panel(ctx, &palette, &mut actions);
+        #[cfg(feature = "excalidraw")]
+        let drawing_open = self.drawing_panel(ctx, _frame, &palette);
+        #[cfg(not(feature = "excalidraw"))]
+        let drawing_open = false;
+        if !drawing_open { self.editor_panel(ctx, &palette, &mut actions); }
 
         if self.prefs_open {
             self.preferences(ctx, &palette, &mut actions);
@@ -2804,6 +3251,14 @@ impl BoarNoteApp {
         }
         match action {
             Action::NewNote => self.create_note(),
+            #[cfg(feature = "excalidraw")]
+            Action::NewDrawing => {
+                if let Err(error) = self.request_new_drawing(ctx) {
+                    rfd::MessageDialog::new().set_title("Drawing in progress")
+                        .set_description(error).show();
+                }
+                ctx.request_repaint();
+            }
             Action::RestoreWelcome => {
                 if self.workspaces.active != model::DEFAULT_WORKSPACE {
                     if let Err(error) = self.open_workspace(model::DEFAULT_WORKSPACE) {
@@ -2837,6 +3292,50 @@ impl BoarNoteApp {
             Action::Backup => self.do_backup(),
             Action::Import => self.do_import(),
             Action::AttachFile => self.attach_file(),
+            Action::OpenAttachment(path) | Action::FollowLink(editor::LinkTarget::Attachment(path)) => {
+                let path = crate::attachments::resolve(&path);
+                if !path.is_file() {
+                    self.toast("This attachment is not available on this device.");
+                } else if let Err(error) = open_path(&path) {
+                    self.toast(format!("Could not open the attachment: {error}"));
+                }
+            }
+            Action::SaveAttachment { path, name } => {
+                let source = crate::attachments::resolve(&path);
+                if !source.is_file() {
+                    self.toast("This attachment is not available on this device.");
+                } else {
+                    let mut filename = PathBuf::from(Path::new(&name).file_name().unwrap_or_default());
+                    if filename.extension().is_none() {
+                        if let Some(ext) = source.extension().filter(|ext| *ext != "bin") { filename.set_extension(ext); }
+                    }
+                    if let Some(target) = rfd::FileDialog::new()
+                        .set_file_name(filename.to_string_lossy()).save_file()
+                    {
+                        let copied = (|| {
+                            let folder = target.parent().ok_or_else(|| std::io::Error::other("Missing destination"))?;
+                            let mut copy = tempfile::NamedTempFile::new_in(folder)?;
+                            std::io::copy(&mut std::fs::File::open(source)?, copy.as_file_mut())?;
+                            copy.persist(target)?;
+                            Ok::<_, std::io::Error>(())
+                        })();
+                        match copied {
+                            Ok(_) => self.toast("Attachment saved"),
+                            Err(error) => self.toast(format!("Could not save the attachment: {error}")),
+                        }
+                    }
+                }
+            }
+            #[cfg(feature = "excalidraw")]
+            Action::InsertDrawing => {
+                if let Err(error) = self.open_drawing(None) { self.toast(error); }
+                ctx.request_repaint();
+            }
+            #[cfg(feature = "excalidraw")]
+            Action::FollowLink(editor::LinkTarget::Drawing(path)) => {
+                if let Err(error) = self.open_drawing(Some(path)) { self.toast(error); }
+                ctx.request_repaint();
+            }
             Action::EmptyTrash => {
                 if self.store.notes.iter().any(|n| n.trashed) {
                     self.dialog = Some(Dialog::EmptyTrash);
@@ -2846,6 +3345,13 @@ impl BoarNoteApp {
             }
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Duplicate => self.duplicate_note(),
+            Action::RenameNote(note_id) => {
+                if let Some(note) = self.store.note(&note_id).filter(|note| can_rename_note(note)) {
+                    let title = heading_title_range(&note.body)
+                        .map_or_else(|| note.title(), |range| note.body[range].trim().to_owned());
+                    self.dialog = Some(Dialog::RenameNote { note_id, title, select_all: true });
+                }
+            }
             Action::CopyLink => self.copy_selected(ctx, CopyKind::Link),
             Action::MoveTrash => self.move_selected_to_trash(),
             Action::Restore => self.restore_selected(),
@@ -2921,6 +3427,14 @@ impl BoarNoteApp {
                 self.prefs_tab = PrefTab::WorkspaceDetails;
             }
             Action::OpenWorkspace(id) => {
+                #[cfg(feature = "excalidraw")]
+                if id != self.workspaces.active {
+                    if let Some(drawing) = self.drawing.as_mut().filter(|drawing| drawing.standalone) {
+                        drawing.exit_after_save(crate::drawing::Exit::Workspace(id));
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
                 let previous = self.note_location();
                 if let Err(error) = self.open_workspace(&id) {
                     self.toast(error);
@@ -3107,8 +3621,7 @@ fn open_path(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
+        std::process::Command::new("explorer.exe")
             .arg(path)
             .spawn()?;
     }
@@ -3158,21 +3671,21 @@ impl BoarNoteApp {
                         menu_item(ui, actions, Action::NewNote, "New Note", "Ctrl+N");
                         menu_item(ui, actions, Action::NewTag, "New Tag", "");
                         ui.separator();
-                        menu_item(ui, actions, Action::QuickOpen, "Quick Open…", "Ctrl+O");
-                        menu_item(ui, actions, Action::Import, "Import Notes or Backup…", "");
-                        menu_item(ui, actions, Action::AttachFile, "Add Files…", "");
+                        menu_item(ui, actions, Action::QuickOpen, "Quick Open", "Ctrl+O");
+                        menu_item(ui, actions, Action::Import, "Import Notes or Backup", "");
+                        menu_item(ui, actions, Action::AttachFile, "Add Files", "");
                         menu_item(
                             ui,
                             actions,
                             Action::ExportNote,
-                            "Export Note…",
+                            "Export Note",
                             "Ctrl+Shift+E",
                         );
                         menu_item(
                             ui,
                             actions,
                             Action::Backup,
-                            "Backup Notes…",
+                            "Backup Notes",
                             "Ctrl+Shift+B",
                         );
                         ui.separator();
@@ -3192,12 +3705,12 @@ impl BoarNoteApp {
                             ui.close_menu();
                         }
                         ui.separator();
-                        menu_item(ui, actions, Action::Find, "Find…", "Ctrl+F");
+                        menu_item(ui, actions, Action::Find, "Find", "Ctrl+F");
                         menu_item(
                             ui,
                             actions,
                             Action::FindReplace,
-                            "Find and Replace…",
+                            "Find and Replace",
                             "",
                         );
                         menu_item(
@@ -3385,7 +3898,7 @@ impl BoarNoteApp {
                                     ui.close_menu();
                                 }
                             }
-                            if ui.button("More theme settings…").clicked() {
+                            if ui.button("More theme settings").clicked() {
                                 actions.push(Action::ThemeSettings);
                                 ui.close_menu();
                             }
@@ -3416,7 +3929,7 @@ impl BoarNoteApp {
                             ui.close_menu();
                         }
                         ui.separator();
-                        menu_item(ui, actions, Action::Prefs, "Preferences…", "Ctrl+,");
+                        menu_item(ui, actions, Action::Prefs, "Preferences", "Ctrl+,");
                     });
                     desktop_menu_button(ui, p, "Sync", |ui| {
                         let status = if self.store.settings.sync.connected {
@@ -3427,7 +3940,7 @@ impl BoarNoteApp {
                         ui.label(RichText::new(status).size(theme::UI_HELP).color(p.text_secondary));
                         ui.separator();
                         menu_item(ui, actions, Action::SyncNow, "Sync Now", "");
-                        menu_item(ui, actions, Action::SyncSettings, "Sync Settings…", "");
+                        menu_item(ui, actions, Action::SyncSettings, "Sync Settings", "");
                     });
                     desktop_menu_button(ui, p, "Help", |ui| {
                         menu_item(ui, actions, Action::RestoreWelcome, "Restore Welcome Note", "");
@@ -3493,8 +4006,10 @@ impl BoarNoteApp {
                     .show(ui, |ui| {
                         for workspace in &self.workspaces.entries {
                             let active = workspace.id == self.workspaces.active;
+                            let sync_error = if active { self.current_workspace_has_sync_error() }
+                                else { self.inactive_sync_errors.contains(&workspace.id) };
                             nav_row(ui, p, &workspace.name, active && self.collection == Collection::All,
-                                Icon::Workspace, 14.0, active.then_some(&mut self.workspace_expanded), || {
+                                Icon::Workspace, 14.0, active.then_some(&mut self.workspace_expanded), sync_error, || {
                                     actions.push(if active {
                                         Action::SetCollection(Collection::All)
                                     } else {
@@ -3505,7 +4020,7 @@ impl BoarNoteApp {
                                 for (filter, collection) in Collection::SIDEBAR_FILTERS {
                                     if self.store.settings.sidebar_filters.contains(&filter) {
                                         nav_row(ui, p, &collection.title(), self.collection == collection,
-                                            collection.icon(), 28.0, None, || actions.push(Action::SetCollection(collection)));
+                                            collection.icon(), 28.0, None, false, || actions.push(Action::SetCollection(collection)));
                                     }
                                 }
                                 ui.add_space(8.0);
@@ -3526,12 +4041,12 @@ impl BoarNoteApp {
                         }
                         ui.add_space(6.0);
                         nav_row(ui, p, "Trash", self.collection == Collection::Trash,
-                            Icon::Trash, 0.0, None, || actions.push(Action::SetCollection(Collection::Trash)));
+                            Icon::Trash, 0.0, None, false, || actions.push(Action::SetCollection(Collection::Trash)));
                     });
                 ui.add_space(4.0);
                 let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
                 ui.painter().rect_filled(rule, CornerRadius::ZERO, p.sidebar_bg2);
-                nav_row(ui, p, "Settings", self.prefs_open, Icon::Gear, 0.0, None,
+                nav_row(ui, p, "Settings", self.prefs_open, Icon::Gear, 0.0, None, false,
                     || actions.push(Action::Prefs));
             });
     }
@@ -3627,19 +4142,19 @@ impl BoarNoteApp {
                 actions.push(Action::SetCollection(Collection::Tag(tag_name.clone())));
                 ui.close_menu();
             }
-            if ui.button("Rename tag…").clicked() {
+            if ui.button("Rename tag").clicked() {
                 actions.push(Action::RenameTag(tag_name.clone()));
                 ui.close_menu();
             }
-            if ui.button("Tag icon…").clicked() {
+            if ui.button("Tag icon").clicked() {
                 actions.push(Action::TagIcon(tag_name.clone()));
                 ui.close_menu();
             }
-            if ui.button("Export notes in tag…").clicked() {
+            if ui.button("Export notes in tag").clicked() {
                 actions.push(Action::ExportTag(tag_name.clone()));
                 ui.close_menu();
             }
-            if ui.button("Delete tag…").clicked() {
+            if ui.button("Delete tag").clicked() {
                 actions.push(Action::DeleteTag(tag_name.clone()));
                 ui.close_menu();
             }
@@ -3684,7 +4199,7 @@ fn desktop_menu_contents(ui: &mut Ui, p: &Palette) {
 
 fn trash_note_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     menu_item(ui, actions, Action::Restore, "Restore from Trash", "");
-    menu_item(ui, actions, Action::DeleteForever, "Delete permanently…", "");
+    menu_item(ui, actions, Action::DeleteForever, "Delete permanently", "");
 }
 
 fn menu_item(ui: &mut Ui, actions: &mut Vec<Action>, action: Action, label: &str, shortcut: &str) {
@@ -3697,6 +4212,54 @@ fn menu_item(ui: &mut Ui, actions: &mut Vec<Action>, action: Action, label: &str
     }
 }
 
+fn note_list_context_menu(
+    ui: &Ui, p: &Palette, response: &egui::Response, beside_drawing: bool, contents: impl FnOnce(&mut Ui),
+) {
+    let popup = egui::Popup::context_menu(response);
+    if !beside_drawing {
+        popup.show(|ui| {
+            theme::menu_contents(ui, p);
+            contents(ui);
+        });
+        return;
+    }
+
+    let ctx = ui.ctx();
+    let position_id = popup.get_id().with("note-menu-position");
+    if response.secondary_clicked() {
+        if let Some(position) = response.interact_pointer_pos() {
+            ctx.data_mut(|data| data.insert_temp(position_id, position));
+        }
+    }
+    let Some(mut position) = ctx.data(|data| data.get_temp::<egui::Pos2>(position_id)) else { return };
+    let frame = Frame::popup(ui.style());
+    let margin = frame.total_margin().sum().x;
+    let left = ctx.content_rect().left();
+    let right = ui.max_rect().right() - 6.0;
+    let width = theme::MENU_WIDTH.min(right - left - margin).max(1.0);
+    position.x = position.x.min(right - width - margin).max(left);
+    let shown = popup.at_position(position)
+        .align(egui::RectAlign::BOTTOM_START)
+        .align_alternatives(&[egui::RectAlign::TOP_START])
+        .width(width)
+        .frame(frame)
+        .show(|ui| {
+            theme::menu_contents_with_width(ui, p, width);
+            contents(ui);
+        });
+    if let Some(shown) = shown {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("note-list-menu"),
+            (pass, shown.response.rect)));
+    }
+}
+
+#[cfg(feature = "excalidraw")]
+fn note_list_menu_avoids_canvas(ctx: &egui::Context, canvas_left: f32) -> bool {
+    ctx.data(|data| data.get_temp::<(u64, Rect)>(egui::Id::new("note-list-menu")))
+        .is_some_and(|(pass, rect)| pass == ctx.cumulative_pass_nr() && rect.right() <= canvas_left)
+}
+
 const SIDEBAR_ROW_HEIGHT: f32 = 26.0;
 
 fn nav_row(
@@ -3707,6 +4270,7 @@ fn nav_row(
     icon: Icon,
     content_indent: f32,
     expanded: Option<&mut bool>,
+    sync_error: bool,
     on_click: impl FnOnce(),
 ) {
     let (id, rect) = ui.allocate_space(Vec2::new(ui.available_width(), SIDEBAR_ROW_HEIGHT));
@@ -3716,7 +4280,10 @@ fn nav_row(
         label_rect.min.x = disclosure.max.x;
     }
     let resp = ui.interact(label_rect, id, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
+    resp.widget_info(|| {
+        let name = if sync_error { format!("{label}, sync error") } else { label.to_owned() };
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
+    });
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if selected {
         painter
@@ -3734,11 +4301,25 @@ fn nav_row(
         icon,
         p.sidebar_icon,
     );
+    let text_left = rect.left() + content_indent + 34.0;
+    let font = FontId::proportional(13.0);
+    let visible_label = if sync_error {
+        let center = painter.round_pos_to_pixels(egui::pos2(rect.right() - 13.0, rect.center().y));
+        painter.circle(center, 7.5, Color32::from_rgb(198, 38, 61),
+            Stroke::new(1.0, Color32::from_rgb(255, 154, 163)));
+        painter.line_segment([center - Vec2::new(0.0, 3.5), center + Vec2::new(0.0, 0.5)],
+            Stroke::new(1.8, Color32::WHITE));
+        painter.circle_filled(center + Vec2::new(0.0, 3.2), 1.0, Color32::WHITE);
+        resp.clone().on_hover_text("Sync error");
+        fit_text(ui, label, font.clone(), (center.x - 12.0 - text_left).max(1.0))
+    } else {
+        label.to_owned()
+    };
     painter.text(
-        egui::pos2(rect.left() + content_indent + 34.0, rect.center().y),
+        egui::pos2(text_left, rect.center().y),
         Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.0),
+        visible_label,
+        font,
         if selected {
             p.sidebar_text2
         } else {
@@ -3823,6 +4404,15 @@ fn fit_text(ui: &Ui, text: &str, font: FontId, width: f32) -> String {
 }
 
 impl BoarNoteApp {
+    fn showing_drawing_for_selected_note(&self) -> bool {
+        #[cfg(feature = "excalidraw")]
+        return self.drawing.as_ref().is_some_and(|drawing| {
+            drawing.workspace == self.workspaces.active && self.selected.as_ref() == Some(&drawing.note)
+        });
+        #[cfg(not(feature = "excalidraw"))]
+        false
+    }
+
     fn check_sync_pull(&mut self, ui: &Ui, at_top: bool, viewport: Rect, actions: &mut Vec<Action>) {
         if !at_top || !self.store.settings.sync.connected || self.syncing_current_workspace()
             || !ui.rect_contains_pointer(viewport)
@@ -3884,21 +4474,20 @@ impl BoarNoteApp {
                             )
                             .sense(Sense::click()),
                         );
-                        resp.context_menu(|ui| {
-                            theme::menu_contents(ui, p);
+                        note_list_context_menu(ui, p, &resp, self.showing_drawing_for_selected_note(), |ui| {
                             if self.collection == Collection::Trash {
-                                menu_item(ui, actions, Action::EmptyTrash, "Empty Trash…", "");
+                                menu_item(ui, actions, Action::EmptyTrash, "Empty Trash", "");
                                 return;
                             }
                             if ui.button("New note").clicked() {
                                 actions.push(Action::NewNote);
                                 ui.close_menu();
                             }
-                            if ui.button("Export note…").clicked() {
+                            if ui.button("Export note").clicked() {
                                 actions.push(Action::ExportNote);
                                 ui.close_menu();
                             }
-                            if ui.button("Backup all notes…").clicked() {
+                            if ui.button("Backup all notes").clicked() {
                                 actions.push(Action::Backup);
                                 ui.close_menu();
                             }
@@ -3919,6 +4508,12 @@ impl BoarNoteApp {
                             && circle_icon_button(ui, p, Icon::Pen, 28.0, "New note")
                         {
                             actions.push(Action::NewNote);
+                        }
+                        #[cfg(feature = "excalidraw")]
+                        if self.collection != Collection::Trash && self.note_selection.is_none()
+                            && circle_icon_button(ui, p, Icon::Drawing, 28.0, "New drawing")
+                        {
+                            actions.push(Action::NewDrawing);
                         }
                         });
                     });
@@ -3998,7 +4593,7 @@ impl BoarNoteApp {
                         let (title, hint) = match self.collection {
                             Collection::Locked => (
                                 "No encrypted notes",
-                                "Encrypted notes appear here. Use Lock note… in a note's menu to protect one with a password.",
+                                "Encrypted notes appear here. Use Lock note in a note's menu to protect one with a password.",
                             ),
                             Collection::Trash => (
                                 "Trash is empty",
@@ -4079,8 +4674,12 @@ impl BoarNoteApp {
             |selection| selection.contains(&row.id),
         );
         let excerpt_gap = 5.0;
-        let pin_spacing = if row.pinned { 8.0 } else { 0.0 };
-        let height = (title.size().y + excerpt_gap + excerpt.size().y + 34.0).max(92.0) + pin_spacing;
+        let text_height = title.size().y + excerpt_gap + excerpt.size().y;
+        let height = if row.standalone_drawing {
+            text_height + 24.0
+        } else {
+            (text_height + 34.0).max(92.0) + if row.pinned { 8.0 } else { 0.0 }
+        };
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         if selected {
             ui.painter().rect_filled(
@@ -4126,38 +4725,40 @@ impl BoarNoteApp {
         ui.painter().galley(excerpt_pos, excerpt.clone(), p.text_secondary);
         crate::emoji::paint(ui.painter(), &excerpt, excerpt_pos);
 
-        let bottom = rect.bottom() - 14.0;
-        let date_x = if row.pinned {
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(
-                    egui::pos2(left + 8.0, bottom),
-                    Vec2::splat(17.0),
-                ),
-                Icon::Pin,
-                p.accent,
+        if !row.standalone_drawing {
+            let bottom = rect.bottom() - 14.0;
+            let date_x = if row.pinned {
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        egui::pos2(left + 8.0, bottom),
+                        Vec2::splat(17.0),
+                    ),
+                    Icon::Pin,
+                    p.accent,
+                );
+                left + 28.0
+            } else {
+                left
+            };
+            ui.painter().text(
+                egui::pos2(date_x, bottom),
+                Align2::LEFT_CENTER,
+                &row.date,
+                FontId::proportional(theme::UI_HELP),
+                p.text_secondary,
             );
-            left + 28.0
-        } else {
-            left
-        };
-        ui.painter().text(
-            egui::pos2(date_x, bottom),
-            Align2::LEFT_CENTER,
-            &row.date,
-            FontId::proportional(theme::UI_HELP),
-            p.text_secondary,
-        );
-        if row.read_only {
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(
-                    egui::pos2(right - 6.0, bottom),
-                    Vec2::splat(11.0),
-                ),
-                Icon::Lock,
-                p.text_tertiary,
-            );
+            if row.read_only {
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        egui::pos2(right - 6.0, bottom),
+                        Vec2::splat(11.0),
+                    ),
+                    Icon::Lock,
+                    p.text_tertiary,
+                );
+            }
         }
 
         if resp.clicked() {
@@ -4169,8 +4770,7 @@ impl BoarNoteApp {
         }
         if self.note_selection.is_some() {
             if selected && !row.trashed {
-                resp.context_menu(|ui| {
-                    theme::menu_contents(ui, p);
+                note_list_context_menu(ui, p, &resp, self.showing_drawing_for_selected_note(), |ui| {
                     menu_item(ui, actions, Action::MoveSelectedNotesToTrash, "Move to Trash", "");
                     menu_item(ui, actions, Action::PinSelectedNotes, "Pin to top", "");
                     menu_item(ui, actions, Action::MakeSelectedNotesReadOnly, "Make read-only", "");
@@ -4180,8 +4780,7 @@ impl BoarNoteApp {
             return;
         }
         let id = row.id.clone();
-        resp.context_menu(|ui| {
-            theme::menu_contents(ui, p);
+        note_list_context_menu(ui, p, &resp, self.showing_drawing_for_selected_note(), |ui| {
             menu_item(ui, actions, Action::ToggleNoteSelection(id.clone()), "Select", "");
             ui.separator();
             if row.trashed {
@@ -4189,6 +4788,9 @@ impl BoarNoteApp {
                 trash_note_menu(ui, actions);
                 if actions.len() != before { self.selected = Some(id.clone()); }
                 return;
+            }
+            if self.store.note(&id).is_some_and(can_rename_note) {
+                menu_item(ui, actions, Action::RenameNote(id.clone()), "Rename", "");
             }
             if ui
                 .button(if row.pinned {
@@ -4349,7 +4951,7 @@ impl BoarNoteApp {
                                 trash_note_menu(ui, actions);
                                 return;
                             }
-                            if ui.button("Export note…").clicked() {
+                            if ui.button("Export note").clicked() {
                                 actions.push(Action::ExportNote);
                                 ui.close_menu();
                             }
@@ -4376,9 +4978,13 @@ impl BoarNoteApp {
                                 actions.push(Action::CopyLink);
                                 ui.close_menu();
                             }
-                            if ui.button("Add files…").clicked() {
+                            if ui.button("Add files").clicked() {
                                 actions.push(Action::AttachFile);
                                 ui.close_menu();
+                            }
+                            #[cfg(feature = "excalidraw")]
+                            if !encrypted && !read_only {
+                                menu_item(ui, actions, Action::InsertDrawing, "New drawing", "");
                             }
                             ui.separator();
                             if ui
@@ -4431,7 +5037,7 @@ impl BoarNoteApp {
                             if encrypted {
                                 if ui
                                     .button(if locked {
-                                        "Unlock note…"
+                                        "Unlock note"
                                     } else {
                                         "Lock note"
                                     })
@@ -4444,7 +5050,7 @@ impl BoarNoteApp {
                                     });
                                     ui.close_menu();
                                 }
-                            } else if ui.button("Lock note…").clicked() {
+                            } else if ui.button("Lock note").clicked() {
                                 actions.push(Action::Lock);
                                 ui.close_menu();
                             }
@@ -5116,22 +5722,25 @@ impl BoarNoteApp {
                             .extra_letter_spacing(1.0),
                     );
                     ui.add_space(4.0);
-                    for (name, path) in files.iter().take(8) {
+                    ScrollArea::vertical().id_salt("note-attachments").max_height(160.0).show(ui, |ui| {
+                    for (name, path) in &files {
                         ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                            icons::paint(ui.painter(), ir, Icon::Image, p.text_secondary);
+                            if icons::icon_button(ui, Icon::Download, p.text_secondary, 16.0, "Save attachment as").clicked() {
+                                actions.push(Action::SaveAttachment { path: path.clone(), name: name.clone() });
+                            }
                             let resp = ui.add(
                                 egui::Label::new(
                                     RichText::new(name).size(theme::UI_HELP).color(p.text_secondary),
                                 )
                                 .truncate()
                                 .sense(Sense::click()),
-                            );
+                            ).on_hover_text("Open attachment");
                             if resp.clicked() {
-                                let _ = open_path(&model::expand_tilde(path));
+                                actions.push(Action::OpenAttachment(path.clone()));
                             }
                         });
                     }
+                    });
                 }
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
@@ -5144,7 +5753,7 @@ impl BoarNoteApp {
                         if ui.button("Unlock note").clicked() {
                             actions.push(Action::Unlock);
                         }
-                    } else if ui.button("Lock note…").clicked() {
+                    } else if ui.button("Lock note").clicked() {
                         actions.push(Action::Lock);
                     }
                     if note.encrypted {
@@ -5199,19 +5808,7 @@ impl BoarNoteApp {
         notes
             .into_iter()
             .take(10)
-            .map(|n| RowData {
-                id: n.id.clone(),
-                title: n.title(),
-                excerpt: n.excerpt(),
-                date: model::format_short_date(n.modified),
-                pinned: n.pinned,
-                archived: n.archived,
-                trashed: n.trashed,
-                read_only: n.is_read_only(),
-                imported_html: n.is_imported_html(),
-                tags: n.tags(),
-                todo: n.todo_counts(),
-            })
+            .map(RowData::from)
             .collect()
     }
 
@@ -6016,6 +6613,10 @@ impl BoarNoteApp {
         if id == self.workspaces.active {
             return Ok(required_note.is_none_or(|note| self.store.note(note).is_some()));
         }
+        #[cfg(feature = "excalidraw")]
+        if self.drawing.as_ref().is_some_and(|drawing| drawing.standalone) {
+            return Err("Finish saving the drawing before switching workspaces.".into());
+        }
         if self.cloud_connect.is_some() {
             return Err("Finish connecting this workspace before switching workspaces.".into());
         }
@@ -6035,6 +6636,10 @@ impl BoarNoteApp {
         let mut registry = self.workspaces.clone();
         registry.active = id.into();
         registry.save()?;
+        if !self.store.settings.sync.last_message.is_empty() {
+            self.inactive_sync_errors.insert(self.workspaces.active.clone());
+        }
+        self.inactive_sync_errors.remove(id);
         self.remember_open_note();
         model::set_workspace(id);
         let mut store = Store::load_or_seed(false);
@@ -6078,8 +6683,8 @@ impl BoarNoteApp {
     fn prefs_workspace_overview(&mut self, ui: &mut Ui, p: &Palette) {
         prefs_heading(ui, p, "Workspaces", "Keep separate collections of notes on this device or in the cloud.");
         for (page, heading, detail, button, icon) in [
-            (PrefTab::CreateWorkspace, "Create a workspace", "Start with an empty library.", "Create…", Icon::Plus),
-            (PrefTab::OpenCloud, "Open from Cloud", "Find an existing workspace in cloud storage.", "Browse…", Icon::Download),
+            (PrefTab::CreateWorkspace, "Create a workspace", "Start with an empty library.", "Create", Icon::Plus),
+            (PrefTab::OpenCloud, "Open from Cloud", "Find an existing workspace in cloud storage.", "Browse", Icon::Download),
         ] {
             settings_panel(ui, p, |ui| {
                 ui.horizontal(|ui| {
@@ -6100,7 +6705,7 @@ impl BoarNoteApp {
                 });
             });
         }
-        if ui.button("Import workspace…").clicked() {
+        if ui.button("Import workspace").clicked() {
             if let Some(path) = rfd::FileDialog::new().add_filter("Boar Note workspace", &["zip"]).pick_file() {
                 match self.import_workspace(&path) {
                     Ok(()) => self.toast("Workspace imported"),
@@ -6115,9 +6720,9 @@ impl BoarNoteApp {
         let detail = if self.store.settings.sync.connected { self.store.settings.sync.provider.label() } else { "On this device" };
         prefs_heading(ui, p, &current.name, detail);
         ui.horizontal(|ui| {
-            if ui.button("Export workspace…").clicked() { self.export_workspace(); }
+            if ui.button("Export workspace").clicked() { self.export_workspace(); }
             if current.id != model::DEFAULT_WORKSPACE
-                && ui.button(RichText::new("Delete workspace…").color(ui.visuals().error_fg_color)).clicked()
+                && ui.button(RichText::new("Delete workspace").color(ui.visuals().error_fg_color)).clicked()
             {
                 self.dialog = Some(Dialog::Workspace(current, WorkspaceConfirmation::DeleteLocal));
             }
@@ -6141,6 +6746,7 @@ impl BoarNoteApp {
         registry.save()?;
         self.workspaces = registry;
         self.sync_caches.remove(&workspace.id);
+        self.inactive_sync_errors.remove(&workspace.id);
         self.sync_attempts.remove(&workspace.id);
         let directory = model::workspace_directory(&workspace.id);
         if directory.exists() { std::fs::remove_dir_all(directory).map_err(|error| error.to_string())?; }
@@ -6238,6 +6844,7 @@ impl BoarNoteApp {
                             self.toast(format!("Deleted from iCloud. Could not save the local connection: {error}"));
                             return;
                         }
+                        self.inactive_sync_errors.remove(&id);
                         if active { self.store.settings.sync = settings; }
                     }
                 }
@@ -6303,7 +6910,7 @@ impl BoarNoteApp {
                             let size = Vec2::new(ui.available_width(), if status.is_some() { 46.0 } else { 34.0 });
                             ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                                 if catalog.can_delete(&workspace.id)
-                                    && ui.button("Delete from iCloud…").clicked()
+                                    && ui.button("Delete from iCloud").clicked()
                                 {
                                     self.dialog = Some(Dialog::Workspace(workspace.clone(), WorkspaceConfirmation::DeleteICloud));
                                 }
@@ -6333,7 +6940,7 @@ impl BoarNoteApp {
                     });
                 }
             }
-            if ui.button("Change cloud connection…").clicked() { self.cloud_open.catalog = None; }
+            if ui.button("Change cloud connection").clicked() { self.cloud_open.catalog = None; }
             return;
         }
         let mut find = false;
@@ -6491,12 +7098,12 @@ impl BoarNoteApp {
                 } else if connected {
                     if ui.add(settings_primary(p, "Sync now")).clicked() { actions.push(Action::SyncNow); }
                     #[cfg(target_os = "macos")]
-                    if own_icloud && ui.add_enabled(can_share, egui::Button::new("Share workspace…"))
+                    if own_icloud && ui.add_enabled(can_share, egui::Button::new("Share workspace"))
                         .on_disabled_hover_text("Sync this workspace before sharing it.").clicked()
                     {
                         self.begin_icloud_sharing();
                     }
-                    if ui.button("Disconnect…").clicked() {
+                    if ui.button("Disconnect").clicked() {
                         self.dialog = Some(Dialog::Workspace(self.workspaces.current().clone(), WorkspaceConfirmation::Disconnect));
                     }
                 } else if ui.add_enabled(self.cloud_open.job.is_none(), settings_primary(p, &format!("Connect {}", provider.label()))).clicked() {
@@ -6600,7 +7207,7 @@ impl BoarNoteApp {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Export…").size(theme::UI_BODY).color(p.accent_text())).fill(p.accent).corner_radius(CornerRadius::same(6)))
+                        .add(egui::Button::new(RichText::new("Export").size(theme::UI_BODY).color(p.accent_text())).fill(p.accent).corner_radius(CornerRadius::same(6)))
                         .clicked()
                     {
                         self.do_export(self.export_format);
@@ -6611,7 +7218,7 @@ impl BoarNoteApp {
                     if ui.button("Copy as HTML").clicked() {
                         self.copy_selected(ctx, CopyKind::Html);
                     }
-                    if ui.button("Export all notes…").clicked() {
+                    if ui.button("Export all notes").clicked() {
                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                             match export::export_all_markdown(&self.store, &folder) {
                                 Ok(n) => self.toast(format!("Exported {n} notes")),
@@ -6784,6 +7391,36 @@ impl BoarNoteApp {
                             if ui.button("Cancel").clicked() {
                                 close_after.set(true);
                             }
+                        });
+                    }
+                    Dialog::RenameNote { note_id, title, select_all } => {
+                        ui.label(RichText::new("Rename note").size(theme::UI_TITLE).strong().color(p.heading()));
+                        let enter = ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                        });
+                        let mut field = TextEdit::singleline(title).hint_text("Title")
+                            .margin(Margin::symmetric(10, 7)).desired_width(f32::INFINITY).return_key(None).show(ui);
+                        if std::mem::take(select_all) {
+                            field.response.request_focus();
+                            field.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0), egui::text::CCursor::new(title.chars().count()),
+                            )));
+                            field.state.store(ctx, field.response.id);
+                        }
+                        ui.horizontal(|ui| {
+                            let enabled = !title.trim().is_empty();
+                            if ui.add_enabled(enabled, egui::Button::new("Rename")).clicked() || (enter && enabled) {
+                                if let Some(note) = self.store.note_mut(note_id).filter(|note| can_rename_note(note)) {
+                                    if rename_note_heading(note, title) {
+                                        note.touch();
+                                        self.mark_dirty();
+                                    }
+                                } else {
+                                    self.toast("This note can no longer be renamed");
+                                }
+                                close_after.set(true);
+                            }
+                            if ui.button("Cancel").clicked() { close_after.set(true); }
                         });
                     }
                     Dialog::RenameTag { old, new, error } => {
@@ -7228,6 +7865,33 @@ fn dialog_title(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
     ui.add_space(4.0);
 }
 
+fn can_rename_note(note: &Note) -> bool {
+    !note.trashed && !note.is_read_only() && (!note.encrypted || note.unlocked)
+}
+
+fn heading_title_range(body: &str) -> Option<std::ops::Range<usize>> {
+    let start = body.trim_start();
+    let (marker, title) = start.lines().next()?.split_once(' ')?;
+    if marker.is_empty() || marker.len() > 6 || !marker.bytes().all(|byte| byte == b'#') {
+        return None;
+    }
+    let offset = body.len() - start.len() + marker.len() + 1;
+    Some(offset..offset + title.len())
+}
+
+fn rename_note_heading(note: &mut Note, title: &str) -> bool {
+    let title = title.replace(['\n', '\r'], " ");
+    let title = title.trim();
+    if let Some(range) = heading_title_range(&note.body) {
+        if note.body[range.clone()].trim() == title { return false; }
+        note.body.replace_range(range, title);
+    } else {
+        if note.title() == title { return false; }
+        note.body.insert_str(0, &format!("# {title}\n\n"));
+    }
+    true
+}
+
 fn find_positions(body: &str, query: &str) -> Vec<(usize, usize)> {
     if query.is_empty() {
         return Vec::new();
@@ -7262,10 +7926,15 @@ fn attachments(body: &str) -> Vec<(String, String)> {
     // Ordinary file links with a recognisable extension.
     let mut rest = body;
     while let Some(pos) = rest.find("](") {
+        let label = rest[..pos].rsplit_once('[').map(|(_, label)| label);
         rest = &rest[pos + 2..];
         if let Some(end) = rest.find(')') {
             let target = &rest[..end];
-            if !target.starts_with("http") && !target.starts_with('#') && target.contains('.') {
+            if crate::attachments::owner(target).is_some() {
+                let name = label.filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| target.rsplit('/').next().unwrap_or(target));
+                out.push((name.to_owned(), target.to_owned()));
+            } else if !target.starts_with("http") && !target.starts_with('#') && target.contains('.') {
                 if let Some(ext) = target.rsplit('.').next() {
                     if matches!(
                         ext.to_lowercase().as_str(),
@@ -7303,6 +7972,57 @@ fn attachments(body: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
+
+    #[cfg(feature = "excalidraw")]
+    #[test]
+    fn standalone_drawing_opens_while_an_embedded_draft_is_suspended() {
+        let creation = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
+        let mut app = BoarNoteApp::new(&creation, Some(shot), None);
+        app.store.notes = vec![
+            Note::from_seed("draft", "# Draft", 0, 0),
+            Note::from_seed("canvas", crate::drawing::EMPTY_NOTE, 0, 0),
+        ];
+        let id = app.store.notes[0].id.clone();
+        app.selected = Some(id.clone());
+        app.open_drawing(None).unwrap();
+        app.selected = Some("canvas".into());
+        app.route_drawing_for_selection(true);
+        app.open_drawing(None).unwrap();
+
+        assert!(app.drawing.as_ref().is_some_and(|drawing| drawing.standalone));
+        assert!(app.suspended_drawing.as_ref().is_some_and(|drawing| drawing.note == id));
+        app.drawing = None; // The standalone canvas completed its save on leaving.
+        app.selected = Some(id.clone());
+        app.route_drawing_for_selection(false);
+        assert!(app.drawing.as_ref().is_some_and(|drawing| drawing.note == id));
+        assert!(app.suspended_drawing.is_none());
+    }
+
+    #[cfg(feature = "excalidraw")]
+    #[test]
+    fn new_drawing_reveals_the_existing_draft_before_creating_a_note() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx);
+        let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
+        let mut app = BoarNoteApp::new(&creation, Some(shot), None);
+        let draft = Note::from_seed("draft", "# Draft", 0, 0);
+        let modified = draft.modified;
+        app.store.notes = vec![draft, Note::from_seed("other", "# Other", 0, 0)];
+        app.selected = Some("other".into());
+        app.drawing = Some(crate::drawing::Drawing::new(
+            app.workspaces.active.clone(), "draft".into(), None, None, false, (0, modified),
+        ));
+
+        app.drawing.as_mut().unwrap().dirty = true;
+        app.request_new_drawing(&egui::Context::default()).unwrap();
+
+        assert_eq!(app.selected.as_deref(), Some("draft"));
+        assert_eq!(app.store.notes.len(), 2);
+        assert!(app.drawing.as_ref().is_some_and(|drawing|
+            drawing.prompt == Some(crate::drawing::DrawingPrompt::Reveal(crate::drawing::DrawingAfter::NewDrawing))
+        ));
+    }
 
     #[test]
     fn cloud_workspace_rows_disable_only_ids_already_on_device() {
@@ -7923,10 +8643,30 @@ mod dialog_tests {
         app.mark_dirty();
         app.open_workspace(&destination).unwrap();
         assert!(!app.syncing_current_workspace());
+        tx.send((sync::SyncCache::default(), Err("Network unavailable".into()))).unwrap();
+        app.poll_cloud_sync(&ctx);
+        assert!(app.inactive_sync_errors.contains(source));
+        assert!(!app.current_workspace_has_sync_error());
+        app.open_workspace(source).unwrap();
+        assert!(app.current_workspace_has_sync_error());
+        app.open_workspace(&destination).unwrap();
+        assert!(!app.current_workspace_has_sync_error());
+
+        app.store.settings.sync.last_message = "Another sync error".into();
+        let (tx, rx) = mpsc::channel();
+        app.sync_workers.insert(destination.clone(), WorkspaceSync { done: rx, eligible: Default::default() });
+        tx.send((sync::SyncCache::default(), Ok(Store::default()))).unwrap();
+        app.poll_cloud_sync(&ctx);
+        assert!(!app.current_workspace_has_sync_error());
+        assert!(app.inactive_sync_errors.contains(source));
+
+        let (tx, rx) = mpsc::channel();
+        app.sync_workers.insert(source.into(), WorkspaceSync { done: rx, eligible: Default::default() });
         tx.send((sync::SyncCache::default(), Ok(snapshot))).unwrap();
         app.poll_cloud_sync(&ctx);
 
         assert!(!app.sync_workers.contains_key(source));
+        assert!(app.inactive_sync_errors.is_empty());
         assert_eq!(app.store.notes.len(), 1);
         assert!(app.store.note("other").is_some());
         assert!(model::load_workspace_sync_settings(source).last_sync.is_some());
@@ -7973,6 +8713,15 @@ mod dialog_tests {
         assert!(!model::load_workspace_sync_settings(&imported.id).connected);
         assert!(app.import_workspace(&archive).unwrap_err().contains("already exists"));
         assert_eq!(std::fs::read_dir(model::data_dir().join("workspaces")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn managed_attachments_keep_original_names_without_an_extension_allowlist() {
+        let path = "assets/note/opaque.csv";
+        assert_eq!(attachments(&format!("[Sales.csv]({path})")),
+                   vec![("Sales.csv".into(), path.into())]);
+        assert_eq!(attachments("[Readme](assets/note/opaque.bin)"),
+                   vec![("Readme".into(), "assets/note/opaque.bin".into())]);
     }
 
     #[test]
@@ -8246,6 +8995,44 @@ mod dialog_tests {
     }
 
     #[test]
+    #[cfg(feature = "excalidraw")]
+    fn note_list_context_menu_fits_beside_a_canvas() {
+        let ctx = egui::Context::default();
+        let palette = theme::by_name("Moss");
+        let pointer = egui::pos2(230.0, 40.0);
+        let frame = |events| ctx.run(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(980.0, 600.0))),
+            events, ..Default::default()
+        }, |ctx| {
+            egui::SidePanel::left("test-note-list")
+                .exact_width(240.0)
+                .frame(Frame::NONE)
+                .show(ctx, |ui| {
+                    let (_, row) = ui.allocate_exact_size(Vec2::new(240.0, 70.0), Sense::click());
+                    note_list_context_menu(ui, &palette, &row, true, |ui| {
+                        ui.button("Rename");
+                        ui.button("Move to Trash");
+                    });
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if ctx.any_popup_open() {
+                    assert!(note_list_menu_avoids_canvas(ctx, ui.max_rect().left()));
+                }
+            });
+        });
+        frame(Vec::new());
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerMoved(pointer), egui::Event::PointerButton {
+                pos: pointer, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let output = frame(Vec::new());
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Rename" && text.pos.x < 240.0
+        )));
+    }
+
+    #[test]
     fn note_row_context_menu_offers_actions_for_the_current_selection() {
         for (theme_name, trashed) in [("Moss", true), ("Moss Dark", false)] {
             let ctx = egui::Context::default();
@@ -8284,7 +9071,7 @@ mod dialog_tests {
             }).collect();
             if trashed {
                 assert!(entries.contains_key("Restore from Trash"));
-                assert!(entries.contains_key("Delete permanently…"));
+                assert!(entries.contains_key("Delete permanently"));
                 assert!(!entries.contains_key("Duplicate note"));
                 assert!(!entries.contains_key("Copy link to note"));
             }
@@ -8732,11 +9519,54 @@ mod dialog_tests {
         let output = frame(Vec::new());
         assert!(ctx.memory(|memory| memory.any_popup_open()));
         let label = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == "Export note…" => Some(text),
+            egui::Shape::Text(text) if text.galley.text() == "Export note" => Some(text),
             _ => None,
         }).expect("the first menu action is visible");
         assert_eq!(label.galley.rows.len(), 1);
         assert!(label.pos.x < pos.x - 100.0 && label.pos.y > pos.y);
+    }
+
+    #[test]
+    fn standalone_drawing_row_shows_only_its_title_and_label() {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+        let shot = ShotState { path: PathBuf::new(), frame: 0, requested: false, finished: false, photo: false };
+        let mut app = BoarNoteApp::new(&creation, Some(shot), None);
+        let mut note = Note::from_seed("diagram", "# Diagram\n\n![Drawing canvas]()\n", 0, 0);
+        note.pinned = true;
+        let row = RowData::from(&note);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.note_row(ui, &theme::by_name("Moss"), &row, &mut Vec::new());
+            });
+        });
+        let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["Diagram", "Excalidraw drawing"]);
+        note.body.push_str("\nSome Markdown.");
+        assert!(!RowData::from(&note).standalone_drawing);
+    }
+
+    #[test]
+    fn renaming_a_note_preserves_its_content() {
+        let mut note = Note::from_seed("draft", "## Old title\r\n\r\nNote content.\r\n", 0, 0);
+        assert!(rename_note_heading(&mut note, "New title"));
+        assert_eq!(note.body, "## New title\r\n\r\nNote content.\r\n");
+        assert!(!rename_note_heading(&mut note, "New title"));
+
+        note.body = "- First list item\n- Second list item".into();
+        assert!(rename_note_heading(&mut note, "List"));
+        assert_eq!(note.body, "# List\n\n- First list item\n- Second list item");
+
+        #[cfg(feature = "excalidraw")]
+        {
+            note.body = crate::drawing::EMPTY_NOTE.into();
+            assert!(rename_note_heading(&mut note, "Diagram"));
+            assert_eq!(note.title(), "Diagram");
+            assert_eq!(note.standalone_drawing_path(), Some(""));
+        }
     }
 
     #[test]

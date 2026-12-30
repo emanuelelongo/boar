@@ -1,6 +1,8 @@
 mod app;
 mod cli;
 mod dropbox;
+#[cfg(feature = "excalidraw")]
+mod drawing;
 mod editor;
 mod formatting;
 mod emoji;

@@ -132,6 +132,7 @@ struct MarkdownView: View {
     var titlePinned: Binding<Bool> = .constant(false)
     var scrollToTopRequest = 0
     var embeddedBlock: MarkdownBlock?
+    var openDrawing: ((UIImage) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @State private var footnoteOrigins: [String: Int] = [:]
 
@@ -340,7 +341,23 @@ struct MarkdownView: View {
                 }
             }
         case .image(let path):
-            if let url = store.attachment(path), let image = UIImage(contentsOfFile: url.path) { Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10)) }
+            if let url = store.attachment(path), let image = UIImage(contentsOfFile: url.path) {
+                if path.hasSuffix(".excalidraw.png"), let openDrawing {
+                    Button { openDrawing(image) } label: {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.body.weight(.semibold))
+                                    .frame(width: 44, height: 44)
+                                    .background(.regularMaterial, in: Circle())
+                                    .padding(8)
+                            }
+                    }.buttonStyle(.plain).accessibilityLabel("Open Excalidraw drawing")
+                } else {
+                    Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
             else { Label("Image not available on this device", systemImage: "photo").font(.callout).foregroundStyle(.secondary) }
         case .rule: Divider().padding(.vertical, 8)
         }
@@ -549,6 +566,256 @@ private struct GraphicsBlock: View {
             guard !Task.isCancelled else { return }
             image = rendered
             failed = rendered == nil
+        }
+    }
+}
+
+struct DrawingPreview: Identifiable {
+    let id = UUID()
+    let image: UIImage
+
+    static func standalonePath(in body: String, noteID: String) -> String? {
+        guard body.hasPrefix("# "), let newline = body.firstIndex(of: "\n") else { return nil }
+        let marker = body[body.index(after: newline)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "![Drawing canvas]("
+        guard marker.hasPrefix(prefix), marker.hasSuffix(")") else { return nil }
+        let path = String(marker.dropFirst(prefix.count).dropLast())
+        guard path.isEmpty || (path.hasSuffix(".excalidraw.png") && NoteAttachments.owner(of: path) == noteID)
+        else { return nil }
+        return path
+    }
+}
+
+struct DrawingPreviewView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var fitRequest = 0
+    let image: UIImage
+
+    var body: some View {
+        NavigationStack {
+            DrawingCanvas(image: image, fitRequest: fitRequest)
+                .navigationTitle("Drawing")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Fit drawing", systemImage: "arrow.down.right.and.arrow.up.left") { fitRequest += 1 }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+        }
+    }
+}
+
+struct DrawingCanvas: UIViewRepresentable {
+    let image: UIImage
+    let fitRequest: Int
+    var viewportKey: String? = nil
+
+    func makeUIView(context: Context) -> Canvas {
+        let view = Canvas(image: image, viewportKey: viewportKey)
+        view.fitRequest = fitRequest
+        return view
+    }
+
+    func updateUIView(_ view: Canvas, context: Context) {
+        guard view.fitRequest != fitRequest else { return }
+        view.fitRequest = fitRequest
+        view.fit()
+    }
+
+    static func dismantleUIView(_ view: Canvas, coordinator: ()) { view.rememberViewport() }
+
+    final class Canvas: UIView, UIScrollViewDelegate {
+        private struct Viewport {
+            let center: CGPoint
+            let zoom: CGFloat
+        }
+
+        private let scroll = UIScrollView()
+        private let drawing: UIImageView
+        private let map: UIImageView
+        private let viewport = UIView()
+        private var mapImageRect = CGRect.zero
+        private var laidOutSize = CGSize.zero
+        private let viewportKey: String?
+        private var applyingViewport = false
+        var fitRequest = 0
+
+        init(image: UIImage, viewportKey: String?) {
+            drawing = UIImageView(image: image)
+            map = UIImageView(image: image)
+            self.viewportKey = viewportKey
+            super.init(frame: .zero)
+            backgroundColor = .secondarySystemBackground
+            scroll.delegate = self
+            scroll.minimumZoomScale = 1
+            scroll.maximumZoomScale = 12
+            scroll.contentInsetAdjustmentBehavior = .never
+            scroll.addSubview(drawing)
+            addSubview(scroll)
+
+            map.backgroundColor = .systemBackground
+            map.contentMode = .scaleAspectFit
+            map.layer.cornerRadius = 6
+            map.layer.borderWidth = 1.5
+            map.layer.borderColor = UIColor.systemGray.cgColor
+            map.clipsToBounds = true
+            map.isUserInteractionEnabled = true
+            map.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(recenter(_:))))
+            map.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(recenter(_:))))
+            viewport.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.18)
+            viewport.layer.borderWidth = 2
+            viewport.layer.borderColor = UIColor.systemBlue.cgColor
+            viewport.isUserInteractionEnabled = false
+            map.addSubview(viewport)
+            addSubview(map)
+
+            let zoom = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+            zoom.numberOfTapsRequired = 2
+            scroll.addGestureRecognizer(zoom)
+            scroll.accessibilityLabel = "Excalidraw drawing"
+            scroll.accessibilityCustomActions = [
+                UIAccessibilityCustomAction(name: "Zoom in") { [weak self] _ in
+                    guard let self else { return false }
+                    scroll.setZoomScale(min(scroll.zoomScale * 2, scroll.maximumZoomScale), animated: true)
+                    return true
+                },
+                UIAccessibilityCustomAction(name: "Zoom out") { [weak self] _ in
+                    guard let self else { return false }
+                    scroll.setZoomScale(max(scroll.zoomScale / 2, scroll.minimumZoomScale), animated: true)
+                    return true
+                }
+            ]
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > 0, bounds.height > 0, bounds.size != laidOutSize,
+                  let image = drawing.image else { return }
+            let previous = laidOutSize == .zero ? storedViewport() : visibleViewport()
+            laidOutSize = bounds.size
+            scroll.frame = bounds
+            layoutDrawing(restoring: previous)
+            let mapScale = min(136 / image.size.width, 100 / image.size.height)
+            let thumbnail = CGSize(width: image.size.width * mapScale, height: image.size.height * mapScale)
+            let mapSize = CGSize(width: max(44, thumbnail.width), height: max(44, thumbnail.height))
+            map.frame = CGRect(x: bounds.maxX - mapSize.width - 16, y: bounds.maxY - mapSize.height - 16,
+                               width: mapSize.width, height: mapSize.height)
+            mapImageRect = CGRect(x: (mapSize.width - thumbnail.width) / 2,
+                                  y: (mapSize.height - thumbnail.height) / 2,
+                                  width: thumbnail.width, height: thumbnail.height)
+            updateMap()
+        }
+
+        func fit() {
+            layoutDrawing(restoring: nil)
+            rememberViewport()
+        }
+
+        private func layoutDrawing(restoring previous: Viewport?) {
+            guard let image = drawing.image, scroll.bounds.width > 0, scroll.bounds.height > 0 else { return }
+            applyingViewport = true
+            defer { applyingViewport = false }
+            scroll.setZoomScale(1, animated: false)
+            let scale = min(scroll.bounds.width / image.size.width, scroll.bounds.height / image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            drawing.frame = CGRect(origin: .zero, size: size)
+            scroll.contentSize = size
+            if let previous { scroll.setZoomScale(previous.zoom, animated: false) }
+            centerDrawing()
+            scrollToCenter(previous?.center ?? CGPoint(x: 0.5, y: 0.5))
+            updateMap()
+        }
+
+        private func storedViewport() -> Viewport? {
+            guard let viewportKey,
+                  let values = UserDefaults.standard.array(forKey: viewportKey) as? [Double],
+                  values.count == 3, values.allSatisfy(\.isFinite),
+                  (0...1).contains(values[0]), (0...1).contains(values[1]),
+                  (Double(scroll.minimumZoomScale)...Double(scroll.maximumZoomScale)).contains(values[2])
+            else { return nil }
+            return Viewport(center: CGPoint(x: values[0], y: values[1]), zoom: CGFloat(values[2]))
+        }
+
+        private func visibleViewport() -> Viewport? {
+            let size = scroll.contentSize
+            guard size.width > 0, size.height > 0 else { return nil }
+            let x = (scroll.contentOffset.x + scroll.bounds.width / 2) / size.width
+            let y = (scroll.contentOffset.y + scroll.bounds.height / 2) / size.height
+            return Viewport(center: CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1)),
+                            zoom: min(max(scroll.zoomScale, scroll.minimumZoomScale), scroll.maximumZoomScale))
+        }
+
+        func rememberViewport() {
+            guard !applyingViewport, let viewportKey, let view = visibleViewport() else { return }
+            UserDefaults.standard.set([Double(view.center.x), Double(view.center.y), Double(view.zoom)], forKey: viewportKey)
+        }
+
+        private func scrollToCenter(_ center: CGPoint) {
+            let size = scroll.contentSize
+            let bounds = scroll.bounds
+            let inset = scroll.contentInset
+            let x = center.x * size.width - bounds.width / 2
+            let y = center.y * size.height - bounds.height / 2
+            scroll.contentOffset = CGPoint(x: min(max(x, -inset.left), size.width - bounds.width + inset.right),
+                                          y: min(max(y, -inset.top), size.height - bounds.height + inset.bottom))
+        }
+
+        private func centerDrawing() {
+            let x = max(0, (scroll.bounds.width - scroll.contentSize.width) / 2)
+            let y = max(0, (scroll.bounds.height - scroll.contentSize.height) / 2)
+            scroll.contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { drawing }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerDrawing()
+            updateMap()
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) { updateMap() }
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { rememberViewport() }
+        }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { rememberViewport() }
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { rememberViewport() }
+
+        private func updateMap() {
+            let size = scroll.contentSize
+            map.isHidden = scroll.zoomScale <= 1.01
+            guard !map.isHidden, size.width > 0, size.height > 0 else { return }
+            let visible = CGRect(origin: scroll.contentOffset, size: scroll.bounds.size)
+                .intersection(CGRect(origin: .zero, size: size))
+            guard !visible.isNull else { return }
+            let sx = mapImageRect.width / size.width
+            let sy = mapImageRect.height / size.height
+            viewport.frame = CGRect(x: mapImageRect.minX + visible.minX * sx,
+                                    y: mapImageRect.minY + visible.minY * sy,
+                                    width: visible.width * sx, height: visible.height * sy)
+        }
+
+        @objc private func recenter(_ gesture: UIGestureRecognizer) {
+            let point = gesture.location(in: map)
+            scrollToCenter(CGPoint(x: (point.x - mapImageRect.minX) / mapImageRect.width,
+                                   y: (point.y - mapImageRect.minY) / mapImageRect.height))
+            if gesture.state == .ended { rememberViewport() }
+        }
+
+        @objc private func doubleTap(_ gesture: UITapGestureRecognizer) {
+            if scroll.zoomScale > 1.01 {
+                scroll.setZoomScale(1, animated: true)
+            } else {
+                let point = gesture.location(in: drawing)
+                let size = CGSize(width: scroll.bounds.width / 3, height: scroll.bounds.height / 3)
+                scroll.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                                       width: size.width, height: size.height), animated: true)
+            }
         }
     }
 }

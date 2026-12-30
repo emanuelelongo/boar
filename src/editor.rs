@@ -191,14 +191,8 @@ fn image_display_size(path: &std::path::Path, column: f32) -> Option<Vec2> {
     Some(Vec2::new(w as f32 * scale, h as f32 * scale))
 }
 
-/// Resolve an image reference the way the reading view does.
 fn image_path_for(src: &str) -> std::path::PathBuf {
-    let p = crate::model::expand_tilde(src);
-    if p.is_file() {
-        p
-    } else {
-        crate::model::data_dir().join(src)
-    }
+    crate::attachments::resolve(src)
 }
 
 fn style_format(
@@ -1584,6 +1578,9 @@ pub enum LinkTarget {
     Wiki(String),
     Web(String),
     Heading(String),
+    Attachment(String),
+    #[cfg(feature = "excalidraw")]
+    Drawing(String),
 }
 
 impl LinkTarget {
@@ -1597,6 +1594,8 @@ impl LinkTarget {
             }
             let (anchor, _) = url::form_urlencoded::parse(fragment.as_bytes()).next()?;
             Some(Self::Heading(anchor.into_owned()))
+        } else if crate::attachments::owner(target).is_some() {
+            Some(Self::Attachment(target.clone()))
         } else {
             let url = url::Url::parse(target).ok()?;
             (matches!(url.scheme(), "http" | "https" | "mailto" | "boar")
@@ -2610,6 +2609,18 @@ pub fn show_editor(
             output.response.context_menu(|ui| {
                 crate::theme::menu_contents(ui, palette);
                 if let Some((marker, path)) = ui.ctx().data(|data| data.get_temp::<Option<(usize, String)>>(image_menu_id)).flatten() {
+                    #[cfg(feature = "excalidraw")]
+                    if editable && !note.encrypted && path.ends_with(crate::drawing::SUFFIX) {
+                        if let Ok(relative) = std::path::Path::new(&path).strip_prefix(crate::model::data_dir()) {
+                            let relative = relative.to_string_lossy().replace('\\', "/");
+                            if note.attachments.contains_key(&relative)
+                                && editor_menu_row(ui, palette, "Open drawing", "").clicked()
+                            {
+                                link = Some(LinkTarget::Drawing(relative));
+                                ui.close_menu();
+                            }
+                        }
+                    }
                     if editor_menu_row(ui, palette, "Copy Image", "").clicked() {
                         if let Err(error) = copy_image_to_clipboard(&path) {
                             clipboard_error = Some(format!("Could not copy the image: {error}"));
@@ -4772,8 +4783,7 @@ pub fn show_preview(
                 ui.add_space(body_size * 0.4);
             }
             BlockKind::Image { alt, src } => {
-                let path = crate::model::expand_tilde(src);
-                let path = if path.is_file() { path } else { crate::model::data_dir().join(src) };
+                let path = image_path_for(src);
                 if path.is_file() {
                     if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
                         if matches!(
@@ -4782,12 +4792,26 @@ pub fn show_preview(
                         ) {
                             let uri = format!("file://{}", path.display());
                             let max_w = width.min(ui.available_width());
-                            ui.add(
+                            let preview = ui.add(
                                 egui::Image::new(uri)
                                     .max_width(max_w)
                                     .max_height(max_w * 0.8)
                                     .corner_radius(egui::CornerRadius::same(6)),
                             );
+                            #[cfg(feature = "excalidraw")]
+                            if !note.is_read_only() && !note.trashed && !note.encrypted
+                                && src.ends_with(crate::drawing::SUFFIX) && note.attachments.contains_key(src)
+                            {
+                                preview.interact(Sense::click()).context_menu(|ui| {
+                                    crate::theme::menu_contents(ui, palette);
+                                    if editor_menu_row(ui, palette, "Open drawing", "").clicked() {
+                                        navigation.link = Some(LinkTarget::Drawing(src.clone()));
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+                            #[cfg(not(feature = "excalidraw"))]
+                            let _ = preview;
                             ui.add_space(6.0);
                         }
                     }

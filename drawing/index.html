@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:">
+  <title>Excalidraw</title>
+  <style>
+    html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+    body { font: 14px system-ui, sans-serif; background: #fafafa; color: #242424; }
+    body.dark { background: #18181b; color: #fafafa; }
+    #root, main { display: flex; flex-direction: column; }
+    main { flex: 1; min-height: 0; }
+    .canvas { flex: 1; min-height: 0; }
+    .canvas.hand-tool canvas.interactive:not([style*="cursor: grabbing;"]) { cursor: grab !important; }
+    .canvas.wheel-panning canvas.interactive { cursor: grabbing !important; }
+    .canvas .excalidraw .FixedSideContainer_side_top {
+      top: 6px;
+      left: max(8px, var(--boar-window-inset, 0px));
+      right: 8px;
+    }
+    .canvas .excalidraw .App-menu_top {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 8px;
+    }
+    .canvas .excalidraw .layer-ui__wrapper__top-right { gap: 6px; }
+    .boar-drawing-actions {
+      display: flex; align-items: center; gap: 5px;
+      min-width: 0; height: 36px; white-space: nowrap; color: inherit;
+    }
+    .boar-action {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 5px 8px; height: 30px; border: 1px solid #8888; border-radius: 6px;
+      background: transparent; color: inherit; font: 500 12px system-ui, sans-serif; cursor: pointer;
+    }
+    .boar-action:disabled { opacity: .5; cursor: default; }
+    .boar-action svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+    .boar-window-drag {
+      position: absolute; top: 0; left: 76px; height: 40px;
+      width: max(0px, calc(var(--boar-window-inset, 0px) - 78px)); z-index: 20;
+    }
+    @media (max-width: 1050px) {
+      .boar-action span { display: none; }
+      .boar-action { width: 30px; padding: 0; }
+    }
+    @media (max-width: 650px) {
+      .canvas .excalidraw .App-toolbar-container { gap: 3px !important; }
+      .canvas .excalidraw .App-toolbar-container .ToolIcon__icon { width: 27px; height: 30px; }
+    }
+    @media (max-width: 540px) {
+      .canvas .excalidraw .App-toolbar-container .ToolIcon__icon { width: 25px; }
+    }
+    @media (max-width: 430px) {
+      .canvas .excalidraw .App-top-bar .App-toolbar-container {
+        flex-wrap: wrap;
+        justify-content: center;
+        max-width: calc(100vw - 16px);
+      }
+    }
+    [role="alert"] { margin: 0; padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src.jsx"></script>
+</body>
+</html>

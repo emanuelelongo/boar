@@ -10,7 +10,7 @@
           "glass": false,
           "image-name": "Boar.png",
           "name": "Boar",
-          "position": { "scale": 1, "translation-in-points": [0, 0] }
+          "position": { "scale": 1.23, "translation-in-points": [0, 0] }
         }
       ]
     }

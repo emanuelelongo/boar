@@ -110,6 +110,14 @@ impl Note {
         self.imported_html || self.html_filename.is_some()
     }
 
+    pub fn standalone_drawing_path(&self) -> Option<&str> {
+        let (heading, rest) = self.body.split_once('\n')?;
+        heading.strip_prefix("# ")?;
+        let path = rest.trim().strip_prefix("![Drawing canvas](")?.strip_suffix(')')?;
+        (path.is_empty() || (path.ends_with(".excalidraw.png") && crate::attachments::owner(path) == Some(self.id.as_str())))
+            .then_some(path)
+    }
+
     pub fn markdown(&self) -> &str {
         match &self.html_filename {
             Some(filename) if !self.body.is_empty() => self.html_markdown.get_or_init(|| {
@@ -957,7 +965,7 @@ pub fn save_workspace_sync_settings(workspace: &str, settings: &SyncSettings) ->
     write_atomic(&workspace_directory(workspace).join("sync.json"), &bytes)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().ok_or("Missing destination directory.")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
